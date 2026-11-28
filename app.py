@@ -1139,6 +1139,14 @@ with cap_col2:
         key=f"uploader_visitante_{nonce}",
     )
 
+prev_1, prev_2 = st.columns(2)
+with prev_1:
+    if archivo_local is not None:
+        st.image(archivo_local, caption="Captura 1", width=220)
+with prev_2:
+    if archivo_visitante is not None:
+        st.image(archivo_visitante, caption="Captura 2", width=220)
+
 texto_ocr_1 = ""
 texto_ocr_2 = ""
 texto_franja_1 = ""
