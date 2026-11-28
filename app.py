@@ -24,29 +24,30 @@ HISTORIAL_CSV = "historial_betdiary.csv"
 BETDIARY_URL = "https://betdiary.io"
 
 FACTOR_PAIS_NORM = {
-    "espana": 0.98,
+    "espana": 0.99,
     "inglaterra": 1.03,
     "alemania": 1.05,
-    "italia": 0.96,
+    "italia": 0.98,
     "francia": 1.00,
     "portugal": 1.00,
     "paises bajos": 1.05,
     "holanda": 1.05,
     "belgica": 1.02,
-    "colombia": 0.95,
-    "argentina": 0.94,
-    "brasil": 0.96,
-    "venezuela": 0.95,
-    "chile": 0.98,
-    "peru": 0.97,
-    "uruguay": 0.95,
-    "mexico": 0.99,
+    "colombia": 0.97,
+    "argentina": 0.96,
+    "brasil": 0.98,
+    "venezuela": 0.97,
+    "chile": 0.99,
+    "peru": 0.98,
+    "uruguay": 0.97,
+    "mexico": 1.00,
+    "guatemala": 0.98,
     "estados unidos": 1.03,
     "eeuu": 1.03,
-    "japon": 0.99,
-    "corea del sur": 0.97,
+    "japon": 1.00,
+    "corea del sur": 0.98,
     "australia": 1.03,
-    "macedonia del norte": 0.97,
+    "macedonia del norte": 0.99,
     "polonia": 1.00,
     "singapur": 1.04,
     "otro / general": 1.00,
@@ -69,6 +70,7 @@ TRADUCCION_PAIS_API = {
     "peru": "Perú",
     "uruguay": "Uruguay",
     "mexico": "México",
+    "guatemala": "Guatemala",
     "usa": "Estados Unidos",
     "united states": "Estados Unidos",
     "japan": "Japón",
@@ -134,6 +136,10 @@ ALIAS_EQUIPOS = {
     "roma": "AS Roma",
     "lazio": "Lazio",
     "fiorentina": "Fiorentina",
+    "coquimbo": "Coquimbo Unido",
+    "limache": "Deportes Limache",
+    "coban imperial": "Coban Imperial",
+    "csd coban imperial": "Coban Imperial",
 }
 
 PALABRAS_RUIDO = {
@@ -177,15 +183,15 @@ PALABRAS_RUIDO = {
 VALORES_POR_DEFECTO = {
     "pais_local_txt": "",
     "pais_visitante_txt": "",
-    "gf_local_10": 1.30,
-    "gc_local_10": 1.05,
-    "gf_vis_10": 1.15,
-    "gc_vis_10": 1.15,
+    "gf_local_10": 1.40,
+    "gc_local_10": 1.25,
+    "gf_vis_10": 1.30,
+    "gc_vis_10": 1.25,
     "pct_over_local_10": 50.0,
     "pct_under_local_10": 50.0,
     "pct_over_vis_10": 50.0,
     "pct_under_vis_10": 50.0,
-    "goles_h2h_prom": 2.30,
+    "goles_h2h_prom": 2.50,
     "usar_h2h": False,
     "cuota_over_25_txt": "",
     "cuota_under_25_txt": "",
@@ -244,11 +250,11 @@ def preparar_nombre_busqueda(nombre: str) -> str:
     clave = normalizar_texto(nombre)
     if clave in ALIAS_EQUIPOS:
         return ALIAS_EQUIPOS[clave]
-    limpio = re.sub(r"^(?:fc|cf|cd|ud|rcd|ca|ac|as|sc|ss|us)\s+", "", clave)
-    limpio = re.sub(r"\s+(?:fc|cf|sad)$", "", limpio)
+    limpio = re.sub(r"^(?:csd|cd|fc|cf|ud|rcd|ca|ac|as|sc|ss|us|u\.?)\s+", "", clave)
+    limpio = re.sub(r"\s+(?:fc|cf|sad|united|unido)$", "", limpio).strip()
     if limpio in ALIAS_EQUIPOS:
         return ALIAS_EQUIPOS[limpio]
-    return nombre.strip()
+    return limpio or nombre.strip()
 
 
 def obtener_api_key(key_manual: str) -> str:
@@ -277,40 +283,56 @@ def _fecha_partido(fixture_item: dict) -> str:
     return str(fixture_item.get("fixture", {}).get("date") or "")
 
 
-def buscar_equipo_api(nombre: str, api_key: str, pais_filtro: str | None = None) -> dict | None:
-    consulta = preparar_nombre_busqueda(nombre)
+def _consultar_teams_con_fallbacks(nombre: str, api_key: str, pais_filtro: str | None = None) -> list[dict]:
+    candidatos: list[str] = []
+    for cand in (preparar_nombre_busqueda(nombre), nombre.strip()):
+        c_norm = normalizar_texto(cand)
+        if cand and all(normalizar_texto(x) != c_norm for x in candidatos):
+            candidatos.append(cand)
+
+    palabras = [p for p in re.findall(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+", nombre) if len(p) >= 3]
+    if len(palabras) >= 2:
+        sin_siglas = " ".join(
+            p for p in palabras if p.upper() not in {"CSD", "CD", "FC", "CF", "UD", "CA", "AC", "SC"}
+        )
+        if sin_siglas and all(normalizar_texto(x) != normalizar_texto(sin_siglas) for x in candidatos):
+            candidatos.append(sin_siglas)
+
     pais_limpio = (pais_filtro or "").strip()
-    params_base: list[tuple[str, str]] = [("search", consulta)]
-    if pais_limpio and normalizar_texto(pais_limpio) not in {"otro", "otro / general", "general"}:
-        params_base.append(("country", pais_limpio))
+    usar_pais = bool(pais_limpio and normalizar_texto(pais_limpio) not in {"otro", "otro / general", "general"})
 
-    data = api_get("teams", tuple(params_base), api_key)
-    errores = data.get("errors")
-    if errores:
-        raise RuntimeError(str(errores))
+    for consulta in candidatos:
+        if usar_pais:
+            params: tuple[tuple[str, str], ...] = (("search", consulta), ("country", pais_limpio))
+            data = api_get("teams", params, api_key)
+            if data.get("errors"):
+                raise RuntimeError(str(data["errors"]))
+            res = data.get("response", [])
+            if res:
+                return res
 
-    resultados = data.get("response", [])
-    if not resultados and len(params_base) > 1:
-        data = api_get("teams", (("search", consulta),), api_key)
-        errores = data.get("errors")
-        if errores:
-            raise RuntimeError(str(errores))
-        resultados = data.get("response", [])
+        data_sin_pais = api_get("teams", (("search", consulta),), api_key)
+        if data_sin_pais.get("errors"):
+            raise RuntimeError(str(data_sin_pais["errors"]))
+        res_sin_pais = data_sin_pais.get("response", [])
+        if res_sin_pais:
+            return res_sin_pais
 
-    if not resultados and consulta != nombre.strip():
-        data = api_get("teams", (("search", nombre.strip()),), api_key)
-        errores = data.get("errors")
-        if errores:
-            raise RuntimeError(str(errores))
-        resultados = data.get("response", [])
+    return []
 
+
+def buscar_equipo_api(nombre: str, api_key: str, pais_filtro: str | None = None) -> dict | None:
+    resultados = _consultar_teams_con_fallbacks(nombre, api_key, pais_filtro=pais_filtro)
     if not resultados:
         return None
 
-    objetivo = normalizar_texto(consulta)
+    objetivo = normalizar_texto(preparar_nombre_busqueda(nombre))
+    objetivo_raw = normalizar_texto(nombre)
+
     for item in resultados:
         team = item.get("team", {})
-        if normalizar_texto(team.get("name", "")) == objetivo:
+        nom_api = normalizar_texto(team.get("name", ""))
+        if nom_api in {objetivo, objetivo_raw}:
             return team
 
     for item in resultados:
@@ -664,16 +686,16 @@ def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
 
 
 def _rho_ajustado_por_empate(cuota_empate: float | None) -> float:
-    rho_base = -0.10
+    rho_base = -0.07
     if not cuota_empate or cuota_empate <= 1.05:
         return rho_base
     prob_imp_empate = 1.0 / cuota_empate
-    if prob_imp_empate >= 0.28:
-        extra = min(0.08, (prob_imp_empate - 0.28) * 0.45)
-        return round(max(-0.18, rho_base - extra), 3)
-    if prob_imp_empate <= 0.21:
-        suave = min(0.05, (0.21 - prob_imp_empate) * 0.35)
-        return round(min(-0.05, rho_base + suave), 3)
+    if prob_imp_empate >= 0.29:
+        extra = min(0.06, (prob_imp_empate - 0.29) * 0.35)
+        return round(max(-0.13, rho_base - extra), 3)
+    if prob_imp_empate <= 0.23:
+        suave = min(0.05, (0.23 - prob_imp_empate) * 0.35)
+        return round(min(-0.02, rho_base + suave), 3)
     return rho_base
 
 
@@ -686,11 +708,10 @@ def calcular_xg_moderado(
     pais_local: str = "",
     pais_visitante: str = "",
     cuota_empate: float | None = None,
-    cuota_under_25: float | None = None,
     pct_over_local: float | None = None,
     pct_over_vis: float | None = None,
     peso_h2h: float = 0.12,
-    factor_localia: float = 0.06,
+    factor_localia: float = 0.05,
 ) -> tuple[float, float]:
     gf_l = min(max(gf_local_10, 0.15), 3.8)
     gc_l = min(max(gc_local_10, 0.15), 3.8)
@@ -708,22 +729,16 @@ def calcular_xg_moderado(
 
     if pct_over_local is not None and pct_over_vis is not None:
         pct_medio_over = (pct_over_local + pct_over_vis) / 2.0
-        ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.65
-        ajuste_tendencia = min(1.32, max(0.80, ajuste_tendencia))
+        ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.90
+        ajuste_tendencia = min(1.42, max(0.75, ajuste_tendencia))
         xg_local *= ajuste_tendencia
         xg_visitante *= ajuste_tendencia
 
-    # Si la cuota de -2.5 goles es alta (>= 2.05), el mercado suele esperar partido abierto
-    if cuota_under_25 and cuota_under_25 >= 2.05:
-        empujon_under = min(1.14, 1.0 + ((cuota_under_25 - 2.00) * 0.25))
-        xg_local *= empujon_under
-        xg_visitante *= empujon_under
+    if min(gc_l, gc_v) < 0.80:
+        xg_local *= 0.97
+        xg_visitante *= 0.97
 
-    if min(gc_l, gc_v) < 0.85:
-        xg_local *= 0.96
-        xg_visitante *= 0.96
-
-    if cuota_empate and cuota_empate > 1.05 and (1.0 / cuota_empate) >= 0.31:
+    if cuota_empate and cuota_empate > 1.05 and (1.0 / cuota_empate) >= 0.32:
         xg_local *= 0.97
         xg_visitante *= 0.97
 
@@ -743,7 +758,7 @@ def poisson_pmf(k: int, lam: float) -> float:
     return (math.exp(-lam) * (lam ** k)) / math.factorial(k)
 
 
-def _tau_dixon_coles(x: int, y: int, lam_x: float, lam_y: float, rho: float = -0.10) -> float:
+def _tau_dixon_coles(x: int, y: int, lam_x: float, lam_y: float, rho: float = -0.07) -> float:
     if x == 0 and y == 0:
         return max(0.05, 1.0 - (lam_x * lam_y * rho))
     if x == 0 and y == 1:
@@ -777,7 +792,7 @@ def _calibrar_empate_matriz(
     if p_emp_actual <= 0 or p_no_emp_actual <= 0:
         return norm
 
-    p_emp_obj = min(0.65, max(0.05, (0.75 * p_emp_actual) + (0.25 * prob_imp_empate)))
+    p_emp_obj = min(0.62, max(0.05, (0.70 * p_emp_actual) + (0.30 * prob_imp_empate)))
     p_no_emp_obj = 1.0 - p_emp_obj
 
     esc_emp = p_emp_obj / p_emp_actual
@@ -868,7 +883,6 @@ def _motivo_fallo_filtro(
     min_cuota: float,
     prob: float,
     min_prob: float,
-    max_cuota: float | None = None,
 ) -> str:
     fallos = []
     if edge < min_edge:
@@ -877,8 +891,6 @@ def _motivo_fallo_filtro(
         fallos.append(f"prob. {prob * 100:.1f}% < {min_prob * 100:.1f}%")
     if cuota < min_cuota:
         fallos.append(f"cuota {cuota:.2f} < {min_cuota:.2f}")
-    if max_cuota is not None and cuota > max_cuota:
-        fallos.append(f"cuota {cuota:.2f} > máx. {max_cuota:.2f}")
     return " · ".join(fallos) if fallos else "OK"
 
 
@@ -888,12 +900,11 @@ def evaluar_entrada_25(
     cuota_over_25: float | None = None,
     cuota_under_25: float | None = None,
     cuota_empate: float | None = None,
-    min_edge: float = 0.045,
+    min_edge: float = 0.040,
     min_cuota_over: float = 1.45,
     min_cuota_under: float = 1.45,
-    max_cuota_under: float = 1.95,
-    min_prob_over: float = 0.52,
-    min_prob_under: float = 0.57,
+    min_prob_over: float = 0.51,
+    min_prob_under: float = 0.51,
 ) -> dict:
     probs = probs_over_under_25(xg_local, xg_visitante, cuota_empate=cuota_empate)
     p_over = probs["p_over_25"]
@@ -944,17 +955,10 @@ def evaluar_entrada_25(
         pasa_under = (
             edge_under >= min_edge
             and cuota_under_25 >= min_cuota_under
-            and cuota_under_25 <= max_cuota_under
             and p_under >= min_prob_under
         )
         motivo_u = _motivo_fallo_filtro(
-            edge_under,
-            min_edge,
-            cuota_under_25,
-            min_cuota_under,
-            p_under,
-            min_prob_under,
-            max_cuota=max_cuota_under,
+            edge_under, min_edge, cuota_under_25, min_cuota_under, p_under, min_prob_under
         )
         desglose.append(
             {
@@ -1135,14 +1139,14 @@ def renderizar_resultado(
         cuota_def = float(resultado["cuota"])
     else:
         sel_def = (
-            "-2.5 goles"
-            if resultado["p_under_25"] >= resultado["p_over_25"]
-            else "+2.5 goles"
+            "+2.5 goles"
+            if resultado["p_over_25"] >= resultado["p_under_25"]
+            else "-2.5 goles"
         )
         cuota_def = (
-            cuota_under_25
-            if (sel_def == "-2.5 goles" and cuota_under_25)
-            else (cuota_over_25 or 2.00)
+            cuota_over_25
+            if (sel_def == "+2.5 goles" and cuota_over_25)
+            else (cuota_under_25 or 2.00)
         )
 
     beneficio_pot = round(stake_val * (cuota_def - 1.0), 2)
@@ -1229,7 +1233,8 @@ def limpiar_todo_estado() -> None:
     st.session_state["api_warn_msg"] = ""
     st.session_state["ultimo_auto_fetch"] = ""
     st.session_state["ultimo_ocr_pct_sync"] = ""
-    st.session_state["ultimo_pais_sync"] = ""
+    st.session_state["ultimo_eq_pais_loc"] = ""
+    st.session_state["ultimo_eq_pais_vis"] = ""
     st.session_state[f"equipo_local_input_{nuevo_nonce}"] = ""
     st.session_state[f"equipo_visitante_input_{nuevo_nonce}"] = ""
     st.session_state[f"pais_local_txt_{nuevo_nonce}"] = ""
@@ -1278,20 +1283,20 @@ with st.expander("Ajustes de API-Football, OCR y filtros"):
     )
     psm = st.selectbox("Modo de segmentación OCR (PSM)", options=[6, 4, 11, 3], index=0)
     min_edge_pct = st.slider(
-        "Ventaja mínima sobre cuota (%)", min_value=2.0, max_value=25.0, value=4.5, step=0.5
+        "Ventaja mínima sobre cuota (%)", min_value=2.0, max_value=25.0, value=4.0, step=0.5
     )
     min_prob_over_pct = st.slider(
         "Probabilidad mínima del modelo en +2.5 goles (%)",
         min_value=45.0,
         max_value=75.0,
-        value=52.0,
+        value=51.0,
         step=1.0,
     )
     min_prob_under_pct = st.slider(
         "Probabilidad mínima del modelo en -2.5 goles (%)",
         min_value=45.0,
         max_value=75.0,
-        value=57.0,
+        value=51.0,
         step=1.0,
     )
     min_cuota_over = st.slider(
@@ -1299,9 +1304,6 @@ with st.expander("Ajustes de API-Football, OCR y filtros"):
     )
     min_cuota_under = st.slider(
         "Cuota mínima en -2.5 goles", min_value=1.30, max_value=3.00, value=1.45, step=0.05
-    )
-    max_cuota_under = st.slider(
-        "Cuota máxima permitida en -2.5 goles", min_value=1.70, max_value=2.60, value=1.95, step=0.05
     )
 
 texto_ocr_1 = ""
@@ -1390,24 +1392,28 @@ if archivo_local is not None or archivo_visitante is not None:
 
 api_key_activa = obtener_api_key(api_key_input)
 
-firma_equipos = f"{nonce}_{st.session_state.get(f'equipo_local_input_{nonce}', '')}_{st.session_state.get(f'equipo_visitante_input_{nonce}', '')}"
-if api_key_activa and st.session_state.get("ultimo_pais_sync") != firma_equipos:
-    loc_actual = st.session_state.get(f"equipo_local_input_{nonce}", "").strip()
-    vis_actual = st.session_state.get(f"equipo_visitante_input_{nonce}", "").strip()
+loc_actual = st.session_state.get(f"equipo_local_input_{nonce}", "").strip()
+vis_actual = st.session_state.get(f"equipo_visitante_input_{nonce}", "").strip()
+clave_loc_pais = f"{nonce}:{normalizar_texto(loc_actual)}"
+clave_vis_pais = f"{nonce}:{normalizar_texto(vis_actual)}"
+
+if api_key_activa:
     try:
-        if loc_actual:
+        if loc_actual and st.session_state.get("ultimo_eq_pais_loc") != clave_loc_pais:
             pais_det_l = detectar_pais_equipo(
                 loc_actual, api_key_activa, st.session_state.get(f"pais_local_txt_{nonce}", "")
             )
-            if pais_det_l:
+            if pais_det_l and not st.session_state.get(f"pais_local_txt_{nonce}", "").strip():
                 st.session_state[f"pais_local_txt_{nonce}"] = pais_det_l
-        if vis_actual:
+            st.session_state["ultimo_eq_pais_loc"] = clave_loc_pais
+
+        if vis_actual and st.session_state.get("ultimo_eq_pais_vis") != clave_vis_pais:
             pais_det_v = detectar_pais_equipo(
                 vis_actual, api_key_activa, st.session_state.get(f"pais_visitante_txt_{nonce}", "")
             )
-            if pais_det_v:
+            if pais_det_v and not st.session_state.get(f"pais_visitante_txt_{nonce}", "").strip():
                 st.session_state[f"pais_visitante_txt_{nonce}"] = pais_det_v
-        st.session_state["ultimo_pais_sync"] = firma_equipos
+            st.session_state["ultimo_eq_pais_vis"] = clave_vis_pais
     except Exception:
         pass
 
@@ -1454,11 +1460,11 @@ def actualizar_estadisticas_desde_api(
         return
 
     try:
-        team_l = buscar_equipo_api(loc, key, pais_filtro=None) or buscar_equipo_api(
-            loc, key, pais_filtro=p_loc
+        team_l = buscar_equipo_api(loc, key, pais_filtro=p_loc or None) or buscar_equipo_api(
+            loc, key, pais_filtro=None
         )
-        team_v = buscar_equipo_api(vis, key, pais_filtro=None) or buscar_equipo_api(
-            vis, key, pais_filtro=p_vis
+        team_v = buscar_equipo_api(vis, key, pais_filtro=p_vis or None) or buscar_equipo_api(
+            vis, key, pais_filtro=None
         )
 
         if not team_l or not team_v:
@@ -1670,7 +1676,6 @@ xg_l, xg_v = calcular_xg_moderado(
     pais_local=pais_local,
     pais_visitante=pais_visitante,
     cuota_empate=cuota_x_activa,
-    cuota_under_25=cuota_under_25 if usar_under else None,
     pct_over_local=pct_over_local_10,
     pct_over_vis=pct_over_vis_10,
 )
@@ -1684,7 +1689,6 @@ resultado_actual = evaluar_entrada_25(
     min_edge=min_edge_pct / 100.0,
     min_cuota_over=min_cuota_over,
     min_cuota_under=min_cuota_under,
-    max_cuota_under=max_cuota_under,
     min_prob_over=min_prob_over_pct / 100.0,
     min_prob_under=min_prob_under_pct / 100.0,
 )
