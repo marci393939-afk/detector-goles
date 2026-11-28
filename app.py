@@ -412,15 +412,6 @@ def buscar_equipo_api(nombre: str, api_key: str, pais_filtro: str | None = None)
     return resultados[0]
 
 
-def detectar_pais_equipo(nombre: str, api_key: str, pais_actual: str = "") -> str:
-    if not nombre.strip() or not api_key:
-        return pais_actual.strip()
-    equipo = buscar_equipo_api(nombre, api_key, pais_filtro=None)
-    if equipo and equipo.get("country"):
-        return formatear_pais_detectado(equipo.get("country"))
-    return pais_actual.strip()
-
-
 def obtener_promedios_10_api(team_id: int, api_key: str) -> dict | None:
     data = api_get(f"teams/{team_id}/results", (("limit", "20"),), api_key)
     errores = data.get("errors")
@@ -1047,7 +1038,7 @@ def evaluar_entrada_25(
 
     if not opciones:
         motivo = (
-            "Mete al menos una cuota de Winamax (+2.5 o -2.5)."
+            "Mete al menos una cuota (+2.5 o -2.5)."
             if not desglose
             else "Ningún mercado pasa los filtros actuales (revisa el desglose)."
         )
@@ -1132,6 +1123,8 @@ def renderizar_resultado_rapido(
 
 if "reset_nonce" not in st.session_state:
     st.session_state["reset_nonce"] = 0
+if "pendiente_api_updates" not in st.session_state:
+    st.session_state["pendiente_api_updates"] = {}
 
 nonce = st.session_state["reset_nonce"]
 
@@ -1159,15 +1152,26 @@ for clave, valor_ini in VALORES_POR_DEFECTO.items():
         st.session_state[clave_destino] = valor_ini
 
 
+def aplicar_updates_pendientes() -> None:
+    pendientes: dict = st.session_state.get("pendiente_api_updates", {})
+    if not pendientes:
+        return
+    for k, v in pendientes.items():
+        st.session_state[k] = v
+    st.session_state["pendiente_api_updates"] = {}
+
+
+aplicar_updates_pendientes()
+
+
 def limpiar_todo_estado() -> None:
     st.session_state["reset_nonce"] = st.session_state.get("reset_nonce", 0) + 1
     nuevo_nonce = st.session_state["reset_nonce"]
+    st.session_state["pendiente_api_updates"] = {}
     st.session_state["api_info_msg"] = ""
     st.session_state["api_warn_msg"] = ""
     st.session_state["ultimo_auto_fetch"] = ""
     st.session_state["ultimo_ocr_pct_sync"] = ""
-    st.session_state["ultimo_eq_pais_loc"] = ""
-    st.session_state["ultimo_eq_pais_vis"] = ""
     st.session_state[f"equipo_local_input_{nuevo_nonce}"] = ""
     st.session_state[f"equipo_visitante_input_{nuevo_nonce}"] = ""
     st.session_state[f"pais_local_txt_{nuevo_nonce}"] = ""
@@ -1185,6 +1189,75 @@ def limpiar_todo_estado() -> None:
     st.session_state[f"cuota_over_25_txt_{nuevo_nonce}"] = ""
     st.session_state[f"cuota_under_25_txt_{nuevo_nonce}"] = ""
     st.session_state[f"cuota_empate_txt_{nuevo_nonce}"] = ""
+
+
+def encolar_estadisticas_desde_api(
+    loc: str, vis: str, key: str, p_loc: str, p_vis: str, cur_nonce: int
+) -> None:
+    st.session_state["api_info_msg"] = ""
+    st.session_state["api_warn_msg"] = ""
+    updates: dict = {}
+
+    if not key:
+        st.session_state["api_warn_msg"] = "Falta la clave de GOAL API (en Secrets o Ajustes)."
+        return
+    if not loc.strip() or not vis.strip():
+        st.session_state["api_warn_msg"] = "Indica Local y Visitante."
+        return
+
+    try:
+        team_l = buscar_equipo_api(loc, key, pais_filtro=p_loc or None) or buscar_equipo_api(
+            loc, key, pais_filtro=None
+        )
+        team_v = buscar_equipo_api(vis, key, pais_filtro=p_vis or None) or buscar_equipo_api(
+            vis, key, pais_filtro=None
+        )
+
+        if not team_l or not team_v:
+            st.session_state["api_warn_msg"] = (
+                f"No encontrado en GOAL API: '{loc if not team_l else vis}'."
+            )
+            return
+
+        if team_l.get("country"):
+            updates[f"pais_local_txt_{cur_nonce}"] = formatear_pais_detectado(team_l.get("country"))
+        if team_v.get("country"):
+            updates[f"pais_visitante_txt_{cur_nonce}"] = formatear_pais_detectado(team_v.get("country"))
+
+        stats_l = obtener_promedios_10_api(team_l["id"], key)
+        stats_v = obtener_promedios_10_api(team_v["id"], key)
+
+        if not stats_l or not stats_v:
+            st.session_state["api_warn_msg"] = (
+                "Sin resultados recientes en GOAL API para uno de los equipos."
+            )
+            return
+
+        updates[f"gf_local_10_{cur_nonce}"] = float(stats_l["gf_prom"])
+        updates[f"gc_local_10_{cur_nonce}"] = float(stats_l["gc_prom"])
+        updates[f"gf_vis_10_{cur_nonce}"] = float(stats_v["gf_prom"])
+        updates[f"gc_vis_10_{cur_nonce}"] = float(stats_v["gc_prom"])
+        updates[f"pct_over_local_10_{cur_nonce}"] = float(stats_l["pct_over_25"])
+        updates[f"pct_under_local_10_{cur_nonce}"] = float(stats_l["pct_under_25"])
+        updates[f"pct_over_vis_10_{cur_nonce}"] = float(stats_v["pct_over_25"])
+        updates[f"pct_under_vis_10_{cur_nonce}"] = float(stats_v["pct_under_25"])
+
+        h2h = obtener_h2h_api(team_l["id"], team_v["id"], key)
+        if h2h and h2h["partidos"] >= 2:
+            updates[f"goles_h2h_prom_{cur_nonce}"] = float(h2h["goles_prom"])
+            updates[f"usar_h2h_{cur_nonce}"] = True
+        else:
+            updates[f"usar_h2h_{cur_nonce}"] = False
+
+        st.session_state["pendiente_api_updates"] = updates
+        st.session_state["api_info_msg"] = (
+            f"{team_l['name']} (GF {stats_l['gf_prom']:.2f} / GC {stats_l['gc_prom']:.2f} · "
+            f"+2.5 {stats_l['pct_over_25']:.0f}%) vs "
+            f"{team_v['name']} (GF {stats_v['gf_prom']:.2f} / GC {stats_v['gc_prom']:.2f} · "
+            f"+2.5 {stats_v['pct_over_25']:.0f}%)"
+        )
+    except Exception as exc:
+        st.session_state["api_warn_msg"] = f"Error GOAL API: {exc}"
 
 
 top_h1, top_h2 = st.columns([4, 1])
@@ -1230,9 +1303,14 @@ with st.expander("Ajustes API, OCR y filtros", expanded=False):
         "GOAL API / API Key",
         type="password",
         placeholder="Opcional si ya está en Secrets",
+        key=f"api_key_input_{nonce}",
     )
-    auto_fetch = st.checkbox("Auto-cargar API al detectar/cambiar equipos", value=True)
-    psm = st.selectbox("PSM OCR", options=[6, 4, 11, 3], index=0)
+    auto_fetch = st.checkbox(
+        "Auto-cargar API al detectar/cambiar equipos",
+        value=False,
+        key=f"auto_fetch_{nonce}",
+    )
+    psm = st.selectbox("PSM OCR", options=[6, 4, 11, 3], index=0, key=f"psm_{nonce}")
     f1, f2, f3 = st.columns(3)
     with f1:
         min_edge_pct = st.number_input("Ventaja mín. (%)", min_value=1.0, max_value=25.0, value=4.0, step=0.5)
@@ -1276,31 +1354,6 @@ if archivo_local is not None or archivo_visitante is not None:
 
 api_key_activa = obtener_api_key(api_key_input)
 
-loc_actual = st.session_state.get(f"equipo_local_input_{nonce}", "").strip()
-vis_actual = st.session_state.get(f"equipo_visitante_input_{nonce}", "").strip()
-clave_loc_pais = f"{nonce}:{normalizar_texto(loc_actual)}"
-clave_vis_pais = f"{nonce}:{normalizar_texto(vis_actual)}"
-
-if api_key_activa:
-    try:
-        if loc_actual and st.session_state.get("ultimo_eq_pais_loc") != clave_loc_pais:
-            pais_det_l = detectar_pais_equipo(
-                loc_actual, api_key_activa, st.session_state.get(f"pais_local_txt_{nonce}", "")
-            )
-            if pais_det_l and not st.session_state.get(f"pais_local_txt_{nonce}", "").strip():
-                st.session_state[f"pais_local_txt_{nonce}"] = pais_det_l
-            st.session_state["ultimo_eq_pais_loc"] = clave_loc_pais
-
-        if vis_actual and st.session_state.get("ultimo_eq_pais_vis") != clave_vis_pais:
-            pais_det_v = detectar_pais_equipo(
-                vis_actual, api_key_activa, st.session_state.get(f"pais_visitante_txt_{nonce}", "")
-            )
-            if pais_det_v and not st.session_state.get(f"pais_visitante_txt_{nonce}", "").strip():
-                st.session_state[f"pais_visitante_txt_{nonce}"] = pais_det_v
-            st.session_state["ultimo_eq_pais_vis"] = clave_vis_pais
-    except Exception:
-        pass
-
 eq_c1, eq_c2, eq_c3, eq_c4 = st.columns([2.2, 1.3, 2.2, 1.3])
 with eq_c1:
     equipo_local = st.text_input("Local", value=local_sugerido, key=f"equipo_local_input_{nonce}")
@@ -1310,6 +1363,19 @@ with eq_c3:
     equipo_visitante = st.text_input("Visitante", value=visitante_sugerido, key=f"equipo_visitante_input_{nonce}")
 with eq_c4:
     pais_visitante = st.text_input("País V", placeholder="Auto", key=f"pais_visitante_txt_{nonce}")
+
+
+def _on_click_api() -> None:
+    cur_n = st.session_state.get("reset_nonce", 0)
+    loc_val = st.session_state.get(f"equipo_local_input_{cur_n}", "")
+    vis_val = st.session_state.get(f"equipo_visitante_input_{cur_n}", "")
+    pl_val = st.session_state.get(f"pais_local_txt_{cur_n}", "")
+    pv_val = st.session_state.get(f"pais_visitante_txt_{cur_n}", "")
+    manual_k = st.session_state.get(f"api_key_input_{cur_n}", "")
+    key_act = obtener_api_key(manual_k)
+    encolar_estadisticas_desde_api(loc_val, vis_val, key_act, pl_val, pv_val, cur_n)
+    aplicar_updates_pendientes()
+
 
 q_c1, q_c2, q_c3, q_c4 = st.columns([1.3, 1.3, 1.3, 1.2])
 with q_c1:
@@ -1321,78 +1387,9 @@ with q_c3:
 with q_c4:
     st.write("")
     st.write("")
-    buscar_api_btn = st.button("🔄 API", use_container_width=True)
+    st.button("🔄 API", use_container_width=True, on_click=_on_click_api)
 
-
-def actualizar_estadisticas_desde_api(
-    loc: str, vis: str, key: str, p_loc: str, p_vis: str, cur_nonce: int
-) -> None:
-    st.session_state["api_info_msg"] = ""
-    st.session_state["api_warn_msg"] = ""
-
-    if not key:
-        st.session_state["api_warn_msg"] = "Falta la clave de GOAL API (en Secrets o Ajustes)."
-        return
-    if not loc.strip() or not vis.strip():
-        st.session_state["api_warn_msg"] = "Indica Local y Visitante."
-        return
-
-    try:
-        team_l = buscar_equipo_api(loc, key, pais_filtro=p_loc or None) or buscar_equipo_api(
-            loc, key, pais_filtro=None
-        )
-        team_v = buscar_equipo_api(vis, key, pais_filtro=p_vis or None) or buscar_equipo_api(
-            vis, key, pais_filtro=None
-        )
-
-        if not team_l or not team_v:
-            st.session_state["api_warn_msg"] = f"No encontrado en GOAL API: '{loc if not team_l else vis}'."
-            return
-
-        if team_l.get("country"):
-            st.session_state[f"pais_local_txt_{cur_nonce}"] = formatear_pais_detectado(team_l.get("country"))
-        if team_v.get("country"):
-            st.session_state[f"pais_visitante_txt_{cur_nonce}"] = formatear_pais_detectado(team_v.get("country"))
-
-        stats_l = obtener_promedios_10_api(team_l["id"], key)
-        stats_v = obtener_promedios_10_api(team_v["id"], key)
-
-        if not stats_l or not stats_v:
-            st.session_state["api_warn_msg"] = "Sin resultados recientes en GOAL API para uno de los equipos."
-            return
-
-        st.session_state[f"gf_local_10_{cur_nonce}"] = float(stats_l["gf_prom"])
-        st.session_state[f"gc_local_10_{cur_nonce}"] = float(stats_l["gc_prom"])
-        st.session_state[f"gf_vis_10_{cur_nonce}"] = float(stats_v["gf_prom"])
-        st.session_state[f"gc_vis_10_{cur_nonce}"] = float(stats_v["gc_prom"])
-        st.session_state[f"pct_over_local_10_{cur_nonce}"] = float(stats_l["pct_over_25"])
-        st.session_state[f"pct_under_local_10_{cur_nonce}"] = float(stats_l["pct_under_25"])
-        st.session_state[f"pct_over_vis_10_{cur_nonce}"] = float(stats_v["pct_over_25"])
-        st.session_state[f"pct_under_vis_10_{cur_nonce}"] = float(stats_v["pct_under_25"])
-
-        h2h = obtener_h2h_api(team_l["id"], team_v["id"], key)
-        if h2h and h2h["partidos"] >= 2:
-            st.session_state[f"goles_h2h_prom_{cur_nonce}"] = float(h2h["goles_prom"])
-            st.session_state[f"usar_h2h_{cur_nonce}"] = True
-        else:
-            st.session_state[f"usar_h2h_{cur_nonce}"] = False
-
-        st.session_state["api_info_msg"] = (
-            f"{team_l['name']} (GF {stats_l['gf_prom']:.2f} / GC {stats_l['gc_prom']:.2f} · "
-            f"+2.5 {stats_l['pct_over_25']:.0f}%) vs "
-            f"{team_v['name']} (GF {stats_v['gf_prom']:.2f} / GC {stats_v['gc_prom']:.2f} · "
-            f"+2.5 {stats_v['pct_over_25']:.0f}%)"
-        )
-    except Exception as exc:
-        st.session_state["api_warn_msg"] = f"Error GOAL API: {exc}"
-
-
-if buscar_api_btn:
-    with st.spinner("Consultando GOAL API..."):
-        actualizar_estadisticas_desde_api(
-            equipo_local, equipo_visitante, api_key_activa, pais_local, pais_visitante, nonce
-        )
-elif (
+if (
     archivo_principal is not None
     and auto_fetch
     and api_key_activa
@@ -1403,11 +1400,13 @@ elif (
     id_2 = getattr(archivo_visitante, "file_id", "") if archivo_visitante else ""
     par_id = f"{id_1}_{id_2}_{equipo_local.strip()}_{equipo_visitante.strip()}"
     if st.session_state.get("ultimo_auto_fetch") != par_id:
-        with st.spinner("Consultando GOAL API..."):
-            actualizar_estadisticas_desde_api(
-                equipo_local, equipo_visitante, api_key_activa, pais_local, pais_visitante, nonce
-            )
+        encolar_estadisticas_desde_api(
+            equipo_local, equipo_visitante, api_key_activa, pais_local, pais_visitante, nonce
+        )
         st.session_state["ultimo_auto_fetch"] = par_id
+        if st.session_state.get("pendiente_api_updates"):
+            aplicar_updates_pendientes()
+            st.rerun()
 
 if st.session_state["api_info_msg"]:
     st.caption(f"✅ {st.session_state['api_info_msg']}")
