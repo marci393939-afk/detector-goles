@@ -15,7 +15,7 @@ st.set_page_config(
     layout="centered",
 )
 
-API_BASE_URL = "https://v3.football.api-sports.io"
+API_BASE_URL = "https://api.goal-api.com/v1"
 
 FACTOR_PAIS_NORM = {
     "espana": 0.99,
@@ -243,16 +243,24 @@ def obtener_api_key(key_manual: str) -> str:
     if key_manual and key_manual.strip():
         return key_manual.strip()
     try:
-        return st.secrets.get("API_FOOTBALL_KEY", "").strip()
+        for nombre_clave in ("GOAL_KEY", "API_FOOTBALL_KEY"):
+            val = str(st.secrets.get(nombre_clave, "") or "").strip()
+            if val:
+                return val
     except Exception:
-        return ""
+        pass
+    return ""
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def api_get(endpoint: str, params_items: tuple[tuple[str, str], ...], api_key: str) -> dict:
-    headers = {"x-apisports-key": api_key}
+    ruta = endpoint.lstrip("/")
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "application/json",
+    }
     resp = requests.get(
-        f"{API_BASE_URL}/{endpoint}",
+        f"{API_BASE_URL}/{ruta}",
         headers=headers,
         params=dict(params_items),
         timeout=15,
@@ -261,8 +269,86 @@ def api_get(endpoint: str, params_items: tuple[tuple[str, str], ...], api_key: s
     return resp.json()
 
 
+def _extraer_lista_payload(data: dict) -> list[dict]:
+    if not isinstance(data, dict):
+        return []
+    for clave in ("data", "results", "response", "teams", "fixtures", "matches", "items"):
+        valor = data.get(clave)
+        if isinstance(valor, list):
+            return [item for item in valor if isinstance(item, dict)]
+        if isinstance(valor, dict):
+            for subclave in ("data", "results", "items", "matches", "fixtures", "teams"):
+                subvalor = valor.get(subclave)
+                if isinstance(subvalor, list):
+                    return [item for item in subvalor if isinstance(item, dict)]
+    return []
+
+
+def _normalizar_equipo_item(item: dict) -> dict:
+    base = item.get("team") if isinstance(item.get("team"), dict) else item
+    team_id = base.get("id") or item.get("id") or item.get("team_id")
+    nombre = base.get("name") or item.get("name") or item.get("team_name") or ""
+    pais = (
+        base.get("country")
+        or item.get("country")
+        or (base.get("country_name") if isinstance(base.get("country_name"), str) else "")
+        or ""
+    )
+    if isinstance(pais, dict):
+        pais = pais.get("name") or ""
+    return {
+        "id": team_id,
+        "name": str(nombre),
+        "country": str(pais),
+        "national": bool(base.get("national", False)),
+    }
+
+
 def _fecha_partido(fixture_item: dict) -> str:
-    return str(fixture_item.get("fixture", {}).get("date") or "")
+    for candidato in (
+        fixture_item.get("date"),
+        fixture_item.get("start_time"),
+        fixture_item.get("timestamp"),
+        fixture_item.get("fixture", {}).get("date") if isinstance(fixture_item.get("fixture"), dict) else "",
+    ):
+        if candidato is not None and str(candidato).strip():
+            return str(candidato)
+    return ""
+
+
+def _extraer_goles_partido(fixture_item: dict) -> tuple[int | None, int | None]:
+    goals = fixture_item.get("goals") if isinstance(fixture_item.get("goals"), dict) else {}
+    score = fixture_item.get("score") if isinstance(fixture_item.get("score"), dict) else {}
+
+    gh = goals.get("home") if goals.get("home") is not None else fixture_item.get("home_goals")
+    ga = goals.get("away") if goals.get("away") is not None else fixture_item.get("away_goals")
+
+    if (gh is None or ga is None) and isinstance(score.get("fulltime"), dict):
+        gh = gh if gh is not None else score["fulltime"].get("home")
+        ga = ga if ga is not None else score["fulltime"].get("away")
+
+    if (gh is None or ga is None) and isinstance(score, dict):
+        gh = gh if gh is not None else score.get("home")
+        ga = ga if ga is not None else score.get("away")
+
+    try:
+        return (int(gh), int(ga)) if gh is not None and ga is not None else (None, None)
+    except (ValueError, TypeError):
+        return None, None
+
+
+def _extraer_ids_equipos_partido(fixture_item: dict) -> tuple[int | None, int | None]:
+    teams = fixture_item.get("teams") if isinstance(fixture_item.get("teams"), dict) else {}
+    home_obj = teams.get("home") if isinstance(teams.get("home"), dict) else {}
+    away_obj = teams.get("away") if isinstance(teams.get("away"), dict) else {}
+
+    hid = home_obj.get("id") or fixture_item.get("home_team_id") or fixture_item.get("homeId")
+    aid = away_obj.get("id") or fixture_item.get("away_team_id") or fixture_item.get("awayId")
+
+    try:
+        return (int(hid) if hid is not None else None, int(aid) if aid is not None else None)
+    except (ValueError, TypeError):
+        return None, None
 
 
 def _consultar_teams_con_fallbacks(nombre: str, api_key: str, pais_filtro: str | None = None) -> list[dict]:
@@ -284,21 +370,24 @@ def _consultar_teams_con_fallbacks(nombre: str, api_key: str, pais_filtro: str |
     usar_pais = bool(pais_limpio and normalizar_texto(pais_limpio) not in {"otro", "otro / general", "general"})
 
     for consulta in candidatos:
-        if usar_pais:
-            params: tuple[tuple[str, str], ...] = (("search", consulta), ("country", pais_limpio))
-            data = api_get("teams", params, api_key)
-            if data.get("errors"):
-                raise RuntimeError(str(data["errors"]))
-            res = data.get("response", [])
-            if res:
-                return res
+        for param_nombre in ("search", "name"):
+            if usar_pais:
+                params: tuple[tuple[str, str], ...] = ((param_nombre, consulta), ("country", pais_limpio))
+                data = api_get("teams", params, api_key)
+                if data.get("errors"):
+                    raise RuntimeError(str(data["errors"]))
+                res = [_normalizar_equipo_item(x) for x in _extraer_lista_payload(data)]
+                res = [x for x in res if x.get("id") and x.get("name")]
+                if res:
+                    return res
 
-        data_sin_pais = api_get("teams", (("search", consulta),), api_key)
-        if data_sin_pais.get("errors"):
-            raise RuntimeError(str(data_sin_pais["errors"]))
-        res_sin_pais = data_sin_pais.get("response", [])
-        if res_sin_pais:
-            return res_sin_pais
+            data_sin_pais = api_get("teams", ((param_nombre, consulta),), api_key)
+            if data_sin_pais.get("errors"):
+                raise RuntimeError(str(data_sin_pais["errors"]))
+            res_sin_pais = [_normalizar_equipo_item(x) for x in _extraer_lista_payload(data_sin_pais)]
+            res_sin_pais = [x for x in res_sin_pais if x.get("id") and x.get("name")]
+            if res_sin_pais:
+                return res_sin_pais
 
     return []
 
@@ -311,18 +400,16 @@ def buscar_equipo_api(nombre: str, api_key: str, pais_filtro: str | None = None)
     objetivo = normalizar_texto(preparar_nombre_busqueda(nombre))
     objetivo_raw = normalizar_texto(nombre)
 
-    for item in resultados:
-        team = item.get("team", {})
+    for team in resultados:
         nom_api = normalizar_texto(team.get("name", ""))
         if nom_api in {objetivo, objetivo_raw}:
             return team
 
-    for item in resultados:
-        team = item.get("team", {})
+    for team in resultados:
         if not team.get("national", False):
             return team
 
-    return resultados[0].get("team")
+    return resultados[0]
 
 
 def detectar_pais_equipo(nombre: str, api_key: str, pais_actual: str = "") -> str:
@@ -335,22 +422,12 @@ def detectar_pais_equipo(nombre: str, api_key: str, pais_actual: str = "") -> st
 
 
 def obtener_promedios_10_api(team_id: int, api_key: str) -> dict | None:
-    partidos: list[dict] = []
-    for temporada in ("2026", "2025", "2024", "2023", "2022"):
-        data = api_get(
-            "fixtures",
-            (("team", str(team_id)), ("season", temporada), ("status", "FT")),
-            api_key,
-        )
-        errores = data.get("errors")
-        if errores:
-            raise RuntimeError(str(errores))
-        lote = data.get("response", [])
-        if lote:
-            partidos.extend(lote)
-        if len(partidos) >= 10:
-            break
+    data = api_get(f"teams/{team_id}/results", (("limit", "20"),), api_key)
+    errores = data.get("errors")
+    if errores:
+        raise RuntimeError(str(errores))
 
+    partidos = _extraer_lista_payload(data)
     if not partidos:
         return None
 
@@ -362,28 +439,25 @@ def obtener_promedios_10_api(team_id: int, api_key: str) -> dict | None:
     validos = 0
 
     for f in partidos_ordenados:
-        teams = f.get("teams", {})
-        goals = f.get("goals", {})
-        home_id = teams.get("home", {}).get("id")
-        away_id = teams.get("away", {}).get("id")
-        g_home = goals.get("home")
-        g_away = goals.get("away")
-
-        if g_home is None or g_away is None:
+        gh, ga = _extraer_goles_partido(f)
+        if gh is None or ga is None:
             continue
 
-        gh = int(g_home)
-        ga = int(g_away)
         if (gh + ga) > 2:
             over_25_count += 1
 
-        if home_id == team_id:
+        home_id, away_id = _extraer_ids_equipos_partido(f)
+        if home_id == int(team_id):
             gf_total += gh
             gc_total += ga
             validos += 1
-        elif away_id == team_id:
+        elif away_id == int(team_id):
             gf_total += ga
             gc_total += gh
+            validos += 1
+        else:
+            gf_total += gh
+            gc_total += ga
             validos += 1
 
     if validos == 0:
@@ -402,16 +476,12 @@ def obtener_promedios_10_api(team_id: int, api_key: str) -> dict | None:
 
 
 def obtener_h2h_api(team_local_id: int, team_vis_id: int, api_key: str) -> dict | None:
-    data = api_get(
-        "fixtures/headtohead",
-        (("h2h", f"{team_local_id}-{team_vis_id}"), ("status", "FT")),
-        api_key,
-    )
+    data = api_get(f"h2h/{team_local_id}/{team_vis_id}/direct", (), api_key)
     errores = data.get("errors")
     if errores:
         return None
 
-    partidos = data.get("response", [])
+    partidos = _extraer_lista_payload(data)
     if not partidos:
         return None
 
@@ -420,11 +490,9 @@ def obtener_h2h_api(team_local_id: int, team_vis_id: int, api_key: str) -> dict 
     total_goles = 0
     validos = 0
     for f in partidos_ordenados:
-        goals = f.get("goals", {})
-        g_home = goals.get("home")
-        g_away = goals.get("away")
-        if g_home is not None and g_away is not None:
-            total_goles += int(g_home) + int(g_away)
+        gh, ga = _extraer_goles_partido(f)
+        if gh is not None and ga is not None:
+            total_goles += gh + ga
             validos += 1
 
     if validos == 0:
@@ -1159,7 +1227,7 @@ archivo_principal = archivo_local or archivo_visitante
 
 with st.expander("Ajustes API, OCR y filtros", expanded=False):
     api_key_input = st.text_input(
-        "API-Football Key",
+        "GOAL API / API Key",
         type="password",
         placeholder="Opcional si ya está en Secrets",
     )
@@ -1263,7 +1331,7 @@ def actualizar_estadisticas_desde_api(
     st.session_state["api_warn_msg"] = ""
 
     if not key:
-        st.session_state["api_warn_msg"] = "Falta API_FOOTBALL_KEY (en Secrets o Ajustes)."
+        st.session_state["api_warn_msg"] = "Falta la clave de GOAL API (en Secrets o Ajustes)."
         return
     if not loc.strip() or not vis.strip():
         st.session_state["api_warn_msg"] = "Indica Local y Visitante."
@@ -1278,7 +1346,7 @@ def actualizar_estadisticas_desde_api(
         )
 
         if not team_l or not team_v:
-            st.session_state["api_warn_msg"] = f"No encontrado en API: '{loc if not team_l else vis}'."
+            st.session_state["api_warn_msg"] = f"No encontrado en GOAL API: '{loc if not team_l else vis}'."
             return
 
         if team_l.get("country"):
@@ -1290,7 +1358,7 @@ def actualizar_estadisticas_desde_api(
         stats_v = obtener_promedios_10_api(team_v["id"], key)
 
         if not stats_l or not stats_v:
-            st.session_state["api_warn_msg"] = "Sin partidos finalizados recientes en API."
+            st.session_state["api_warn_msg"] = "Sin resultados recientes en GOAL API para uno de los equipos."
             return
 
         st.session_state[f"gf_local_10_{cur_nonce}"] = float(stats_l["gf_prom"])
@@ -1316,11 +1384,11 @@ def actualizar_estadisticas_desde_api(
             f"+2.5 {stats_v['pct_over_25']:.0f}%)"
         )
     except Exception as exc:
-        st.session_state["api_warn_msg"] = f"Error API: {exc}"
+        st.session_state["api_warn_msg"] = f"Error GOAL API: {exc}"
 
 
 if buscar_api_btn:
-    with st.spinner("Consultando API-Football..."):
+    with st.spinner("Consultando GOAL API..."):
         actualizar_estadisticas_desde_api(
             equipo_local, equipo_visitante, api_key_activa, pais_local, pais_visitante, nonce
         )
@@ -1335,7 +1403,7 @@ elif (
     id_2 = getattr(archivo_visitante, "file_id", "") if archivo_visitante else ""
     par_id = f"{id_1}_{id_2}_{equipo_local.strip()}_{equipo_visitante.strip()}"
     if st.session_state.get("ultimo_auto_fetch") != par_id:
-        with st.spinner("Consultando API-Football..."):
+        with st.spinner("Consultando GOAL API..."):
             actualizar_estadisticas_desde_api(
                 equipo_local, equipo_visitante, api_key_activa, pais_local, pais_visitante, nonce
             )
