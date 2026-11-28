@@ -595,25 +595,39 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
     parejas_full = _extraer_parejas_de_texto(texto_ocr)
 
     if len(parejas_franja) >= max(len(parejas_full), 6):
-        marcadores = parejas_franja
+        parejas = parejas_franja
     elif len(parejas_full) >= len(parejas_franja):
-        marcadores = parejas_full
+        parejas = parejas_full
     else:
-        marcadores = parejas_franja
+        parejas = parejas_franja
 
-    total = len(marcadores)
+    total = len(parejas)
     if total == 0:
-        return {"marcadores": [], "total": 0, "pct_over": None, "pct_under": None}
+        return {
+            "marcadores": [],
+            "total": 0,
+            "pct_over": None,
+            "pct_under": None,
+            "gf_prom": None,
+            "gc_prom": None,
+        }
 
-    over_count = sum(1 for g1, g2 in marcadores if (g1 + g2) > 2)
+    over_count = sum(1 for g1, g2 in parejas if (g1 + g2) > 2)
     pct_over = round((over_count / total) * 100.0, 1)
     pct_under = round(100.0 - pct_over, 1)
 
+    gf_sum = sum(g1 for g1, _ in parejas)
+    gc_sum = sum(g2 for _, g2 in parejas)
+    gf_prom = round(min(6.0, max(0.0, gf_sum / total)), 2)
+    gc_prom = round(min(6.0, max(0.0, gc_sum / total)), 2)
+
     return {
-        "marcadores": [f"{g1}-{g2}" for g1, g2 in marcadores],
+        "marcadores": [f"{g1}-{g2}" for g1, g2 in parejas],
         "total": total,
         "pct_over": pct_over,
         "pct_under": pct_under,
+        "gf_prom": gf_prom,
+        "gc_prom": gc_prom,
     }
 
 
@@ -1106,11 +1120,13 @@ def renderizar_resultado_rapido(
         if ocr_res_1.get("total", 0) > 0:
             st.caption(
                 f"Captura 1 ({ocr_res_1['total']}): {', '.join(ocr_res_1['marcadores'])} → "
+                f"GF {ocr_res_1.get('gf_prom', 0):.2f} / GC {ocr_res_1.get('gc_prom', 0):.2f} · "
                 f"{ocr_res_1['pct_over']:.0f}% +2.5 / {ocr_res_1['pct_under']:.0f}% -2.5"
             )
         if ocr_res_2.get("total", 0) > 0:
             st.caption(
                 f"Captura 2 ({ocr_res_2['total']}): {', '.join(ocr_res_2['marcadores'])} → "
+                f"GF {ocr_res_2.get('gf_prom', 0):.2f} / GC {ocr_res_2.get('gc_prom', 0):.2f} · "
                 f"{ocr_res_2['pct_over']:.0f}% +2.5 / {ocr_res_2['pct_under']:.0f}% -2.5"
             )
         st.caption(
@@ -1283,17 +1299,31 @@ with cap_col2:
 prev_1, prev_2 = st.columns(2)
 with prev_1:
     if archivo_local is not None:
-        st.image(archivo_local, caption="Captura 1", width=220)
+        st.image(archivo_local, caption="Captura 1", width=380)
 with prev_2:
     if archivo_visitante is not None:
-        st.image(archivo_visitante, caption="Captura 2", width=220)
+        st.image(archivo_visitante, caption="Captura 2", width=380)
 
 texto_ocr_1 = ""
 texto_ocr_2 = ""
 texto_franja_1 = ""
 texto_franja_2 = ""
-ocr_res_1: dict = {"marcadores": [], "total": 0, "pct_over": None, "pct_under": None}
-ocr_res_2: dict = {"marcadores": [], "total": 0, "pct_over": None, "pct_under": None}
+ocr_res_1: dict = {
+    "marcadores": [],
+    "total": 0,
+    "pct_over": None,
+    "pct_under": None,
+    "gf_prom": None,
+    "gc_prom": None,
+}
+ocr_res_2: dict = {
+    "marcadores": [],
+    "total": 0,
+    "pct_over": None,
+    "pct_under": None,
+    "gf_prom": None,
+    "gc_prom": None,
+}
 local_sugerido = ""
 visitante_sugerido = ""
 archivo_principal = archivo_local or archivo_visitante
@@ -1341,12 +1371,22 @@ if archivo_local is not None or archivo_visitante is not None:
 
     firma_ocr = f"{nonce}_{texto_ocr_1}_{texto_ocr_2}_{texto_franja_1}_{texto_franja_2}"
     if st.session_state.get("ultimo_ocr_pct_sync") != firma_ocr:
-        if ocr_res_1.get("total", 0) >= 3 and ocr_res_1.get("pct_over") is not None:
-            st.session_state[f"pct_over_local_10_{nonce}"] = float(ocr_res_1["pct_over"])
-            st.session_state[f"pct_under_local_10_{nonce}"] = float(ocr_res_1["pct_under"])
-        if ocr_res_2.get("total", 0) >= 3 and ocr_res_2.get("pct_over") is not None:
-            st.session_state[f"pct_over_vis_10_{nonce}"] = float(ocr_res_2["pct_over"])
-            st.session_state[f"pct_under_vis_10_{nonce}"] = float(ocr_res_2["pct_under"])
+        if ocr_res_1.get("total", 0) >= 3:
+            if ocr_res_1.get("pct_over") is not None:
+                st.session_state[f"pct_over_local_10_{nonce}"] = float(ocr_res_1["pct_over"])
+                st.session_state[f"pct_under_local_10_{nonce}"] = float(ocr_res_1["pct_under"])
+            if ocr_res_1.get("gf_prom") is not None:
+                st.session_state[f"gf_local_10_{nonce}"] = float(ocr_res_1["gf_prom"])
+            if ocr_res_1.get("gc_prom") is not None:
+                st.session_state[f"gc_local_10_{nonce}"] = float(ocr_res_1["gc_prom"])
+        if ocr_res_2.get("total", 0) >= 3:
+            if ocr_res_2.get("pct_over") is not None:
+                st.session_state[f"pct_over_vis_10_{nonce}"] = float(ocr_res_2["pct_over"])
+                st.session_state[f"pct_under_vis_10_{nonce}"] = float(ocr_res_2["pct_under"])
+            if ocr_res_2.get("gf_prom") is not None:
+                st.session_state[f"gf_vis_10_{nonce}"] = float(ocr_res_2["gf_prom"])
+            if ocr_res_2.get("gc_prom") is not None:
+                st.session_state[f"gc_vis_10_{nonce}"] = float(ocr_res_2["gc_prom"])
         st.session_state["ultimo_ocr_pct_sync"] = firma_ocr
 
     texto_ocr_combinado = "\n".join(t for t in (texto_ocr_1, texto_ocr_2) if t.strip())
