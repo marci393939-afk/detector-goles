@@ -590,6 +590,114 @@ def _extraer_parejas_de_texto(texto: str) -> list[tuple[int, int]]:
     return marcadores[:10]
 
 
+def _detectar_equipo_titulo_ocr(texto_ocr: str) -> str:
+    for linea in texto_ocr.splitlines():
+        m = re.search(r"ULTIMOS PARTIDOS:\s*(.+)", linea.strip(), flags=re.IGNORECASE)
+        if m:
+            return normalizar_texto(m.group(1))
+    return ""
+
+
+def _estimar_gf_gc_por_posicion(
+    texto_ocr: str, parejas: list[tuple[int, int]]
+) -> tuple[float | None, float | None]:
+    """
+    Estima GF y GC reales del equipo según si figura en la línea superior (local)
+    o inferior (visitante) de cada bloque de partido en la captura.
+    """
+    if not parejas:
+        return None, None
+
+    equipo_obj = _detectar_equipo_titulo_ocr(texto_ocr)
+    tokens_obj = [t for t in re.findall(r"[a-z]{3,}", equipo_obj) if t not in {"fc", "cd", "csd", "cf", "ud", "atl", "ind"}]
+    if not tokens_obj:
+        return None, None
+
+    lineas_utiles = []
+    for linea in texto_ocr.splitlines():
+        l_limpia = linea.strip()
+        if not l_limpia:
+            continue
+        if re.search(r"ULTIMOS PARTIDOS:", l_limpia, flags=re.IGNORECASE):
+            continue
+        if re.search(r"\b\d{4}\b", l_limpia) or re.search(
+            r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", l_limpia
+        ):
+            continue
+        if re.search(r"\b(?:0?\d|1\d|2[0-3]):(?:00|15|30|45)\b", l_limpia):
+            continue
+        lineas_utiles.append(l_limpia)
+
+    # Agrupar por bloques alrededor de cada línea que contiene marcador
+    idx_marcadores = [
+        idx
+        for idx, l in enumerate(lineas_utiles)
+        if re.search(r"(?<![.,\d])\d{1,2}\s*[-–:]\s*\d{1,2}(?![.,\d])", l)
+    ]
+
+    if len(idx_marcadores) != len(parejas):
+        return None, None
+
+    gf_sum = 0.0
+    gc_sum = 0.0
+    resueltos = 0
+
+    for pos_idx, (g1, g2) in enumerate(parejas):
+        m_idx = idx_marcadores[pos_idx]
+        prev_idx = idx_marcadores[pos_idx - 1] + 1 if pos_idx > 0 else max(0, m_idx - 3)
+        next_idx = idx_marcadores[pos_idx + 1] if pos_idx + 1 < len(idx_marcadores) else min(len(lineas_utiles), m_idx + 3)
+
+        ventana_arriba = " ".join(lineas_utiles[prev_idx:m_idx])
+        ventana_misma = lineas_utiles[m_idx]
+        ventana_abajo = " ".join(lineas_utiles[m_idx + 1 : next_idx])
+
+        n_arriba = normalizar_texto(ventana_arriba)
+        n_misma = normalizar_texto(ventana_misma)
+        n_abajo = normalizar_texto(ventana_abajo)
+
+        match_arriba = any(tok in n_arriba for tok in tokens_obj)
+        match_abajo = any(tok in n_abajo for tok in tokens_obj)
+        match_misma = any(tok in n_misma for tok in tokens_obj)
+
+        if match_arriba and not match_abajo:
+            gf_sum += g1
+            gc_sum += g2
+            resueltos += 1
+        elif match_abajo and not match_arriba:
+            gf_sum += g2
+            gc_sum += g1
+            resueltos += 1
+        elif match_misma:
+            # Si ambos están en la misma línea, revisar orden de aparición respecto al marcador
+            pos_eq = n_misma.find(tokens_obj[0])
+            m_match = re.search(r"(?<![.,\d])\d{1,2}\s*[-–:]\s*\d{1,2}(?![.,\d])", n_misma)
+            if m_match and pos_eq >= 0:
+                if pos_eq < m_match.start():
+                    gf_sum += g1
+                    gc_sum += g2
+                else:
+                    gf_sum += g2
+                    gc_sum += g1
+                resueltos += 1
+            else:
+                gf_sum += g1
+                gc_sum += g2
+                resueltos += 1
+        else:
+            gf_sum += g1
+            gc_sum += g2
+            resueltos += 1
+
+    if resueltos == 0:
+        return None, None
+
+    total = len(parejas)
+    return (
+        round(min(6.0, max(0.0, gf_sum / total)), 2),
+        round(min(6.0, max(0.0, gc_sum / total)), 2),
+    )
+
+
 def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
     parejas_franja = _extraer_parejas_de_texto(texto_franja)
     parejas_full = _extraer_parejas_de_texto(texto_ocr)
@@ -616,10 +724,15 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
     pct_over = round((over_count / total) * 100.0, 1)
     pct_under = round(100.0 - pct_over, 1)
 
-    gf_sum = sum(g1 for g1, _ in parejas)
-    gc_sum = sum(g2 for _, g2 in parejas)
-    gf_prom = round(min(6.0, max(0.0, gf_sum / total)), 2)
-    gc_prom = round(min(6.0, max(0.0, gc_sum / total)), 2)
+    gf_pos, gc_pos = _estimar_gf_gc_por_posicion(texto_ocr, parejas)
+    if gf_pos is not None and gc_pos is not None:
+        gf_prom = gf_pos
+        gc_prom = gc_pos
+    else:
+        gf_sum = sum(g1 for g1, _ in parejas)
+        gc_sum = sum(g2 for _, g2 in parejas)
+        gf_prom = round(min(6.0, max(0.0, gf_sum / total)), 2)
+        gc_prom = round(min(6.0, max(0.0, gc_sum / total)), 2)
 
     return {
         "marcadores": [f"{g1}-{g2}" for g1, g2 in parejas],
@@ -846,7 +959,6 @@ def _calibrar_empate_matriz(
     if p_emp_actual <= 0 or p_no_emp_actual <= 0:
         return norm
 
-    # Calibración suave (85% modelo / 15% cuota X) para no inflar el 1-1 artificialmente
     p_emp_obj = min(0.55, max(0.05, (0.85 * p_emp_actual) + (0.15 * prob_imp_empate)))
     p_no_emp_obj = 1.0 - p_emp_obj
 
