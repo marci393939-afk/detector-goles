@@ -836,7 +836,7 @@ def _calibrar_empate_matriz(
     if not cuota_empate or cuota_empate <= 1.05:
         return norm
 
-    prob_imp_empate = min(0.55, max(0.08, 1.0 / cuota_empate))
+    prob_imp_empate = min(0.50, max(0.08, 1.0 / cuota_empate))
     empates_keys = [k for k in norm if k[0] == k[1]]
     no_empates_keys = [k for k in norm if k[0] != k[1]]
 
@@ -846,7 +846,8 @@ def _calibrar_empate_matriz(
     if p_emp_actual <= 0 or p_no_emp_actual <= 0:
         return norm
 
-    p_emp_obj = min(0.62, max(0.05, (0.70 * p_emp_actual) + (0.30 * prob_imp_empate)))
+    # Calibración suave (85% modelo / 15% cuota X) para no inflar el 1-1 artificialmente
+    p_emp_obj = min(0.55, max(0.05, (0.85 * p_emp_actual) + (0.15 * prob_imp_empate)))
     p_no_emp_obj = 1.0 - p_emp_obj
 
     esc_emp = p_emp_obj / p_emp_actual
@@ -918,13 +919,15 @@ def top_3_resultados_exactos(
     top_3 = []
     for rango, ((i, j), p) in enumerate(ordenados, start=1):
         cuota_justa = (1.0 / p) if p > 0.005 else 99.0
+        signo = "Empate (X)" if i == j else ("Local (1)" if i > j else "Visitante (2)")
         top_3.append(
             {
                 "rango": rango,
                 "marcador": f"{i} - {j}",
                 "prob": round(p * 100, 1),
                 "cuota_justa": round(cuota_justa, 2),
-                "tipo": "Empate" if i == j else ("-2.5" if i + j <= 2 else "+2.5"),
+                "mercado_goles": "-2.5 goles" if i + j <= 2 else "+2.5 goles",
+                "signo": signo,
             }
         )
     return top_3
@@ -1107,13 +1110,23 @@ def renderizar_resultado_rapido(
     r3.metric("-2.5 goles", f"{resultado['p_under_25']:.1f}%")
     r4.metric("Empate (X)", f"{resultado['p_empate']:.1f}%")
 
+    prob_acumulada_top3 = round(sum(item["prob"] for item in top_3), 1)
+    st.markdown(
+        f"#### 🎯 Top 3 Resultados Exactos más seguros (Cobertura total: **{prob_acumulada_top3:.1f}%**)"
+    )
+
     t3_cols = st.columns(3)
-    medallas = ["🥇", "🥈", "🥉"]
+    medallas = ["🥇 1.º Más probable", "🥈 2.º Más probable", "🥉 3.º Más probable"]
     for idx, item in enumerate(top_3):
         with t3_cols[idx]:
-            st.caption(
-                f"{medallas[idx]} **`{item['marcador']}`** · {item['prob']:.1f}% · justo `{item['cuota_justa']:.2f}` ({item['tipo']})"
-            )
+            with st.container(border=True):
+                st.caption(medallas[idx])
+                st.markdown(f"### `{item['marcador']}`")
+                st.markdown(
+                    f"**Probabilidad:** `{item['prob']:.1f}%`  \n"
+                    f"**Cuota justa:** `{item['cuota_justa']:.2f}`  \n"
+                    f"**Tendencia:** {item['signo']} · `{item['mercado_goles']}`"
+                )
 
     with st.expander("Detalle completo (OCR, % equipos y filtros)", expanded=False):
         st.markdown(f"**{partido_label}**")
