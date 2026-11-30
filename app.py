@@ -14,10 +14,10 @@ st.set_page_config(
     layout="wide",
 )
 
-UMBRAL_XG_MIN_OVER_25_DEF = 2.65
-UMBRAL_XG_MAX_UNDER_25_DEF = 2.35
-PROB_MIN_SENAL_DEF = 53.0
-EV_MIN_SENAL_DEF = 0.02
+UMBRAL_XG_MIN_OVER_25_DEF = 2.55
+UMBRAL_XG_MAX_UNDER_25_DEF = 2.55
+PROB_MIN_SENAL_DEF = 51.0
+EV_MIN_SENAL_DEF = 0.0
 CUOTA_MAX_SENAL_DEF = 2.70
 NUM_PARTIDOS_LOTE = 10
 
@@ -652,26 +652,18 @@ def calcular_probabilidades_goles(
     ev_over = ((prob_over_25 / 100.0) * cuota_over) - 1.0 if cuota_over else None
     ev_under = ((prob_under_25 / 100.0) * cuota_under) - 1.0 if cuota_under else None
 
-    alineacion_over = (
-        prob_over_25 >= prob_min_senal
-        and xg_total >= umbral_over
-        and prob_over_25 > prob_under_25
-    )
-    alineacion_under = (
-        prob_under_25 >= prob_min_senal
-        and xg_total <= umbral_under
-        and prob_under_25 > prob_over_25
-    )
+    valido_over = prob_over_25 >= prob_min_senal and prob_over_25 >= prob_under_25
+    valido_under = prob_under_25 >= prob_min_senal and prob_under_25 > prob_over_25
 
     ok_cuota_over = (cuota_over is None) or (cuota_over <= cuota_max_senal)
     ok_cuota_under = (cuota_under is None) or (cuota_under <= cuota_max_senal)
 
-    ok_ev_over = (ev_over is None) or (ev_over >= ev_min_senal)
-    ok_ev_under = (ev_under is None) or (ev_under >= ev_min_senal)
+    ok_ev_over = (ev_over is None) or (ev_over > 0.0 and ev_over >= ev_min_senal)
+    ok_ev_under = (ev_under is None) or (ev_under > 0.0 and ev_under >= ev_min_senal)
 
-    if alineacion_over and ok_cuota_over and ok_ev_over:
+    if valido_over and ok_cuota_over and ok_ev_over:
         senal = "SÍ APOSTAR +2.5"
-    elif alineacion_under and ok_cuota_under and ok_ev_under:
+    elif valido_under and ok_cuota_under and ok_ev_under:
         senal = "SÍ APOSTAR -2.5"
     else:
         senal = "NO APOSTAR"
