@@ -16,7 +16,7 @@ st.set_page_config(
 
 UMBRAL_XG_MIN_OVER_25_DEF = 2.55
 UMBRAL_XG_MAX_UNDER_25_DEF = 2.55
-PROB_MIN_SENAL_DEF = 51.0
+PROB_MIN_SENAL_DEF = 50.0
 EV_MIN_SENAL_DEF = 0.0
 CUOTA_MAX_SENAL_DEF = 2.70
 NUM_PARTIDOS_LOTE = 10
@@ -652,8 +652,16 @@ def calcular_probabilidades_goles(
     ev_over = ((prob_over_25 / 100.0) * cuota_over) - 1.0 if cuota_over else None
     ev_under = ((prob_under_25 / 100.0) * cuota_under) - 1.0 if cuota_under else None
 
-    valido_over = prob_over_25 >= prob_min_senal and prob_over_25 >= prob_under_25
-    valido_under = prob_under_25 >= prob_min_senal and prob_under_25 > prob_over_25
+    valido_over = (
+        prob_over_25 >= prob_min_senal
+        and prob_over_25 > prob_under_25
+        and xg_total >= umbral_over
+    )
+    valido_under = (
+        prob_under_25 >= prob_min_senal
+        and prob_under_25 > prob_over_25
+        and xg_total <= umbral_under
+    )
 
     ok_cuota_over = (cuota_over is None) or (cuota_over <= cuota_max_senal)
     ok_cuota_under = (cuota_under is None) or (cuota_under <= cuota_max_senal)
