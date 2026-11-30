@@ -1,8 +1,10 @@
+import hashlib
 import math
 import re
 import unicodedata
 from io import BytesIO
 
+import pandas as pd
 from PIL import Image, ImageEnhance, ImageOps
 import pytesseract
 import streamlit as st
@@ -686,6 +688,21 @@ def calcular_probabilidades_goles(
     }
 
 
+def _estilo_senal(val: str) -> str:
+    texto = str(val or "").strip().upper()
+    if texto.startswith("SÍ APOSTAR"):
+        return (
+            "background-color: #dcfce7; color: #166534; "
+            "font-weight: 700; border-radius: 4px;"
+        )
+    if texto == "NO APOSTAR":
+        return (
+            "background-color: #fee2e2; color: #991b1b; "
+            "font-weight: 700; border-radius: 4px;"
+        )
+    return ""
+
+
 def _crear_estado_partido(idx: int) -> dict:
     return {
         "nombre": f"Partido {idx + 1}",
@@ -701,6 +718,7 @@ def _crear_estado_partido(idx: int) -> dict:
         "cuota_x": "",
         "cuota_under_25": "",
         "marcadores_txt": "",
+        "ocr_firma": "",
     }
 
 
@@ -759,6 +777,34 @@ def _inicializar_estado() -> None:
         st.session_state["solo_activos"] = False
 
 
+def _aplicar_ocr_automatico(idx: int, partido: dict, img_bytes: bytes) -> None:
+    texto_ocr = ejecutar_ocr_bytes(img_bytes)
+    texto_franja = ejecutar_ocr_franja_marcadores(img_bytes)
+    datos = extraer_datos_captura_lote(texto_ocr, texto_franja)
+
+    if datos["local"]:
+        partido["local"] = datos["local"]
+        st.session_state[f"loc_{idx}"] = datos["local"]
+    if datos["visitante"]:
+        partido["visitante"] = datos["visitante"]
+        st.session_state[f"vis_{idx}"] = datos["visitante"]
+
+    partido["gf_l"] = datos["gf_local"]
+    partido["gc_l"] = datos["gc_local"]
+    partido["gf_v"] = datos["gf_vis"]
+    partido["gc_v"] = datos["gc_vis"]
+    partido["over_l"] = datos["pct_over_local"]
+    partido["over_v"] = datos["pct_over_vis"]
+    partido["marcadores_txt"] = ", ".join(datos["marcadores"][:10])
+
+    st.session_state[f"gfl_{idx}"] = datos["gf_local"]
+    st.session_state[f"gcl_{idx}"] = datos["gc_local"]
+    st.session_state[f"gfv_{idx}"] = datos["gf_vis"]
+    st.session_state[f"gcv_{idx}"] = datos["gc_vis"]
+    st.session_state[f"ovl_{idx}"] = datos["pct_over_local"]
+    st.session_state[f"ovv_{idx}"] = datos["pct_over_vis"]
+
+
 def main() -> None:
     _inicializar_estado()
     up_ver = st.session_state["uploader_version"]
@@ -767,7 +813,7 @@ def main() -> None:
     col_top_1, col_top_2 = st.columns([4, 1])
     with col_top_1:
         st.caption(
-            "Cada partido tiene su propia captura, vista previa compacta, datos de los últimos partidos y cuotas + 2,5 / X / - 2,5."
+            "Cada captura se lee automáticamente al subirla. Revisa o ajusta datos y cuotas, y pulsa Calcular todos los partidos."
         )
     with col_top_2:
         if st.button("🧹 Limpiar todo", key="btn_limpiar_arriba", use_container_width=True):
@@ -825,50 +871,27 @@ def main() -> None:
             titulo += f": {partido['local'] or 'Local'} vs {partido['visitante'] or 'Visitante'}"
 
         with st.expander(titulo, expanded=(idx == 0)):
-            col_img, col_btn = st.columns([3, 1])
-            with col_img:
-                img_subida = st.file_uploader(
-                    f"Captura Partido {idx + 1} (arrastra o selecciona archivo; Ctrl+V no pega aquí)",
-                    type=["png", "jpg", "jpeg", "webp"],
-                    key=f"cap_{idx}_v{up_ver}",
-                )
-            with col_btn:
-                st.write("")
-                st.write("")
-                leer_ocr = st.button(f"📷 Leer captura {idx + 1}", key=f"btn_ocr_{idx}")
+            img_subida = st.file_uploader(
+                f"Captura Partido {idx + 1} (se lee automáticamente al subir archivo)",
+                type=["png", "jpg", "jpeg", "webp"],
+                key=f"cap_{idx}_v{up_ver}",
+            )
 
             if img_subida is not None:
+                img_bytes = img_subida.getvalue()
+                firma_actual = hashlib.md5(img_bytes).hexdigest()
+                if partido.get("ocr_firma") != firma_actual:
+                    partido["ocr_firma"] = firma_actual
+                    _aplicar_ocr_automatico(idx, partido, img_bytes)
+                    st.rerun()
+
                 st.image(
                     img_subida,
-                    caption=f"Captura {idx + 1} ({img_subida.name})",
+                    caption=f"Captura {idx + 1} ({img_subida.name}) — leída automáticamente",
                     width=340,
                 )
-
-            if img_subida is not None and leer_ocr:
-                img_bytes = img_subida.getvalue()
-                texto_ocr = ejecutar_ocr_bytes(img_bytes)
-                texto_franja = ejecutar_ocr_franja_marcadores(img_bytes)
-                datos = extraer_datos_captura_lote(texto_ocr, texto_franja)
-                if datos["local"]:
-                    partido["local"] = datos["local"]
-                    st.session_state[f"loc_{idx}"] = datos["local"]
-                if datos["visitante"]:
-                    partido["visitante"] = datos["visitante"]
-                    st.session_state[f"vis_{idx}"] = datos["visitante"]
-                partido["gf_l"] = datos["gf_local"]
-                partido["gc_l"] = datos["gc_local"]
-                partido["gf_v"] = datos["gf_vis"]
-                partido["gc_v"] = datos["gc_vis"]
-                partido["over_l"] = datos["pct_over_local"]
-                partido["over_v"] = datos["pct_over_vis"]
-                partido["marcadores_txt"] = ", ".join(datos["marcadores"][:10])
-                st.session_state[f"gfl_{idx}"] = datos["gf_local"]
-                st.session_state[f"gcl_{idx}"] = datos["gc_local"]
-                st.session_state[f"gfv_{idx}"] = datos["gf_vis"]
-                st.session_state[f"gcv_{idx}"] = datos["gc_vis"]
-                st.session_state[f"ovl_{idx}"] = datos["pct_over_local"]
-                st.session_state[f"ovv_{idx}"] = datos["pct_over_vis"]
-                st.rerun()
+            elif partido.get("ocr_firma"):
+                partido["ocr_firma"] = ""
 
             if partido["marcadores_txt"]:
                 st.caption(f"Marcadores detectados: {partido['marcadores_txt']}")
@@ -964,14 +987,38 @@ def main() -> None:
 
     if st.session_state["resumen_lote_individual"]:
         st.subheader("Resultados de los 10 partidos")
-        tabla = st.session_state["resumen_lote_individual"]
-        if solo_activos:
-            tabla = [r for r in tabla if r["Señal"].startswith("SÍ APOSTAR")]
-        st.dataframe(
-            tabla,
-            use_container_width=True,
-            hide_index=True,
+        tabla_total = st.session_state["resumen_lote_individual"]
+        total_si = sum(1 for r in tabla_total if str(r["Señal"]).startswith("SÍ APOSTAR"))
+        total_no = sum(1 for r in tabla_total if str(r["Señal"]) == "NO APOSTAR")
+
+        m1, m2 = st.columns(2)
+        m1.markdown(
+            f"<div style='background:#dcfce7;color:#166534;padding:8px 12px;border-radius:6px;font-weight:700;'>🟢 SÍ APOSTAR: {total_si}</div>",
+            unsafe_allow_html=True,
         )
+        m2.markdown(
+            f"<div style='background:#fee2e2;color:#991b1b;padding:8px 12px;border-radius:6px;font-weight:700;'>🔴 NO APOSTAR: {total_no}</div>",
+            unsafe_allow_html=True,
+        )
+
+        tabla = tabla_total
+        if solo_activos:
+            tabla = [r for r in tabla if str(r["Señal"]).startswith("SÍ APOSTAR")]
+
+        df_res = pd.DataFrame(tabla)
+        if not df_res.empty and "Señal" in df_res.columns:
+            estilo = df_res.style.map(_estilo_senal, subset=["Señal"])
+            st.dataframe(
+                estilo,
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.dataframe(
+                df_res,
+                use_container_width=True,
+                hide_index=True,
+            )
 
 
 if __name__ == "__main__":
