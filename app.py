@@ -795,6 +795,9 @@ def _limpiar_todo() -> None:
         _crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)
     ]
     st.session_state["resumen_lote_individual"] = []
+    st.session_state["uploader_version"] = st.session_state.get("uploader_version", 0) + 1
+    st.session_state["pais_local_txt"] = ""
+    st.session_state["pais_visitante_txt"] = ""
     for idx in range(NUM_PARTIDOS_LOTE):
         st.session_state[f"loc_{idx}"] = ""
         st.session_state[f"vis_{idx}"] = ""
@@ -816,10 +819,17 @@ def _inicializar_estado() -> None:
         ]
     if "resumen_lote_individual" not in st.session_state:
         st.session_state["resumen_lote_individual"] = []
+    if "uploader_version" not in st.session_state:
+        st.session_state["uploader_version"] = 0
+    if "pais_local_txt" not in st.session_state:
+        st.session_state["pais_local_txt"] = ""
+    if "pais_visitante_txt" not in st.session_state:
+        st.session_state["pais_visitante_txt"] = ""
 
 
 def main() -> None:
     _inicializar_estado()
+    up_ver = st.session_state["uploader_version"]
     st.title("⚽ Detector de Goles (+2.5 / -2.5) — 10 Partidos Separados")
 
     col_top_1, col_top_2 = st.columns([4, 1])
@@ -834,8 +844,8 @@ def main() -> None:
 
     with st.sidebar:
         st.header("Ajustes")
-        pais_local_txt = st.text_input("País / Liga Local (opcional)", value="")
-        pais_visitante_txt = st.text_input("País / Liga Visitante (opcional)", value="")
+        pais_local_txt = st.text_input("País / Liga Local (opcional)", key="pais_local_txt")
+        pais_visitante_txt = st.text_input("País / Liga Visitante (opcional)", key="pais_visitante_txt")
         umbral_over_input = st.number_input(
             "Umbral xG mínimo +2.5",
             min_value=2.00,
@@ -881,7 +891,7 @@ def main() -> None:
                 img_subida = st.file_uploader(
                     f"Captura Partido {idx + 1} (arrastra o selecciona archivo; Ctrl+V no pega aquí)",
                     type=["png", "jpg", "jpeg", "webp"],
-                    key=f"cap_{idx}",
+                    key=f"cap_{idx}_v{up_ver}",
                 )
             with col_btn:
                 st.write("")
