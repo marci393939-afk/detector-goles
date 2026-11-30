@@ -11,13 +11,13 @@ import streamlit as st
 
 
 st.set_page_config(
-    page_title="Detector de Goles (+2.5 / -2.5) - 10 Partidos",
+    page_title="Detector de Goles (+2.5 / -2.5)",
     page_icon="⚽",
     layout="wide",
 )
 
-UMBRAL_XG_MIN_OVER_25_DEF = 2.55
-UMBRAL_XG_MAX_UNDER_25_DEF = 2.55
+XG_MIN_OVER_25_DEF = 3.00
+XG_MAX_UNDER_25_DEF = 2.50
 PROB_MIN_SENAL_DEF = 50.0
 EV_MIN_SENAL_DEF = 0.0
 CUOTA_MAX_SENAL_DEF = 2.70
@@ -123,7 +123,6 @@ def preparar_imagen_ocr(imagen: Image.Image) -> Image.Image:
     if max(w, h) > 0 and max(w, h) < 1800:
         escala = 1800 / max(w, h)
         img = img.resize((int(w * escala), int(h * escala)), Image.Resampling.LANCZOS)
-
     gris = ImageOps.grayscale(img)
     gris = ImageEnhance.Contrast(gris).enhance(1.6)
     gris = ImageEnhance.Sharpness(gris).enhance(1.5)
@@ -133,9 +132,7 @@ def preparar_imagen_ocr(imagen: Image.Image) -> Image.Image:
 def recortar_franja_marcadores(imagen: Image.Image) -> Image.Image:
     img = imagen.convert("RGB")
     w, h = img.size
-    left = int(w * 0.78)
-    top = int(h * 0.07)
-    recorte = img.crop((left, top, w, h))
+    recorte = img.crop((int(w * 0.78), int(h * 0.07), w, h))
     rw, rh = recorte.size
     if max(rw, rh) > 0 and max(rw, rh) < 1800:
         escala = 1800 / max(rw, rh)
@@ -153,8 +150,7 @@ def recortar_franja_marcadores(imagen: Image.Image) -> Image.Image:
 def ejecutar_ocr_bytes(img_bytes: bytes, psm: int = 6) -> str:
     imagen = Image.open(BytesIO(img_bytes))
     procesada = preparar_imagen_ocr(imagen)
-    config = f"--oem 3 --psm {psm}"
-    return pytesseract.image_to_string(procesada, lang="spa+eng", config=config)
+    return pytesseract.image_to_string(procesada, lang="spa+eng", config=f"--oem 3 --psm {psm}")
 
 
 @st.cache_data(show_spinner=False)
@@ -179,7 +175,6 @@ def ejecutar_ocr_franja_marcadores(img_bytes: bytes) -> str:
 def _extraer_parejas_de_texto(texto: str) -> list[tuple[int, int]]:
     if not texto or not texto.strip():
         return []
-
     marcadores: list[tuple[int, int]] = []
     goles_sueltos: list[int] = []
 
@@ -229,7 +224,6 @@ def _estimar_gf_gc_por_posicion(
 ) -> tuple[float | None, float | None]:
     if not parejas:
         return None, None
-
     equipo_obj = _detectar_equipo_titulo_ocr(texto_ocr)
     tokens_obj = [
         t
@@ -239,34 +233,25 @@ def _estimar_gf_gc_por_posicion(
     if not tokens_obj:
         return None, None
 
-    lineas_utiles = []
-    for linea in texto_ocr.splitlines():
-        l_limpia = linea.strip()
-        if not l_limpia:
-            continue
-        if re.search(r"ULTIMOS PARTIDOS:", l_limpia, flags=re.IGNORECASE):
-            continue
-        if re.search(r"\b\d{4}\b", l_limpia) or re.search(
-            r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", l_limpia
-        ):
-            continue
-        if re.search(r"\b(?:0?\d|1\d|2[0-3]):(?:00|15|30|45)\b", l_limpia):
-            continue
-        lineas_utiles.append(l_limpia)
+    lineas_utiles = [
+        l.strip()
+        for l in texto_ocr.splitlines()
+        if l.strip()
+        and not re.search(r"ULTIMOS PARTIDOS:", l.strip(), flags=re.IGNORECASE)
+        and not re.search(r"\b\d{4}\b|\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", l.strip())
+        and not re.search(r"\b(?:0?\d|1\d|2[0-3]):(?:00|15|30|45)\b", l.strip())
+    ]
 
     idx_marcadores = [
         idx
         for idx, l in enumerate(lineas_utiles)
         if re.search(r"(?<![.,\d])\d{1,2}\s*[-–:]\s*\d{1,2}(?![.,\d])", l)
     ]
-
     if len(idx_marcadores) != len(parejas):
         return None, None
 
     gf_sum = 0.0
     gc_sum = 0.0
-    resueltos = 0
-
     for pos_idx, (g1, g2) in enumerate(parejas):
         m_idx = idx_marcadores[pos_idx]
         prev_idx = idx_marcadores[pos_idx - 1] + 1 if pos_idx > 0 else max(0, m_idx - 3)
@@ -275,45 +260,18 @@ def _estimar_gf_gc_por_posicion(
             if pos_idx + 1 < len(idx_marcadores)
             else min(len(lineas_utiles), m_idx + 3)
         )
-
         n_arriba = normalizar_texto(" ".join(lineas_utiles[prev_idx:m_idx]))
-        n_misma = normalizar_texto(lineas_utiles[m_idx])
         n_abajo = normalizar_texto(" ".join(lineas_utiles[m_idx + 1 : next_idx]))
 
-        match_arriba = any(tok in n_arriba for tok in tokens_obj)
-        match_abajo = any(tok in n_abajo for tok in tokens_obj)
-        match_misma = any(tok in n_misma for tok in tokens_obj)
-
-        if match_arriba and not match_abajo:
+        if any(tok in n_arriba for tok in tokens_obj) and not any(tok in n_abajo for tok in tokens_obj):
             gf_sum += g1
             gc_sum += g2
-            resueltos += 1
-        elif match_abajo and not match_arriba:
+        elif any(tok in n_abajo for tok in tokens_obj) and not any(tok in n_arriba for tok in tokens_obj):
             gf_sum += g2
             gc_sum += g1
-            resueltos += 1
-        elif match_misma:
-            pos_eq = n_misma.find(tokens_obj[0])
-            m_match = re.search(r"(?<![.,\d])\d{1,2}\s*[-–:]\s*\d{1,2}(?![.,\d])", n_misma)
-            if m_match and pos_eq >= 0:
-                if pos_eq < m_match.start():
-                    gf_sum += g1
-                    gc_sum += g2
-                else:
-                    gf_sum += g2
-                    gc_sum += g1
-                resueltos += 1
-            else:
-                gf_sum += g1
-                gc_sum += g2
-                resueltos += 1
         else:
             gf_sum += g1
             gc_sum += g2
-            resueltos += 1
-
-    if resueltos == 0:
-        return None, None
 
     total = len(parejas)
     return (
@@ -325,13 +283,11 @@ def _estimar_gf_gc_por_posicion(
 def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
     parejas_franja = _extraer_parejas_de_texto(texto_franja)
     parejas_full = _extraer_parejas_de_texto(texto_ocr)
-
-    if len(parejas_franja) >= max(len(parejas_full), 6):
-        parejas = parejas_franja
-    elif len(parejas_full) >= len(parejas_franja):
-        parejas = parejas_full
-    else:
-        parejas = parejas_franja
+    parejas = (
+        parejas_franja
+        if len(parejas_franja) >= max(len(parejas_full), 6) or len(parejas_franja) > len(parejas_full)
+        else parejas_full
+    )
 
     total = len(parejas)
     if total == 0:
@@ -345,19 +301,16 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
             "parejas": [],
         }
 
-    over_count = sum(1 for g1, g2 in parejas if (g1 + g2) > 2)
+    over_count = sum(1 for g1, g2 in parejas if (g1 + g2) >= 3)
     pct_over = round((over_count / total) * 100.0, 1)
     pct_under = round(100.0 - pct_over, 1)
 
     gf_pos, gc_pos = _estimar_gf_gc_por_posicion(texto_ocr, parejas)
     if gf_pos is not None and gc_pos is not None:
-        gf_prom = gf_pos
-        gc_prom = gc_pos
+        gf_prom, gc_prom = gf_pos, gc_pos
     else:
-        gf_sum = sum(g1 for g1, _ in parejas)
-        gc_sum = sum(g2 for _, g2 in parejas)
-        gf_prom = round(min(6.0, max(0.0, gf_sum / total)), 2)
-        gc_prom = round(min(6.0, max(0.0, gc_sum / total)), 2)
+        gf_prom = round(min(6.0, max(0.0, sum(g1 for g1, _ in parejas) / total)), 2)
+        gc_prom = round(min(6.0, max(0.0, sum(g2 for _, g2 in parejas) / total)), 2)
 
     return {
         "marcadores": [f"{g1}-{g2}" for g1, g2 in parejas],
@@ -372,9 +325,7 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
 
 def _es_token_basura_ocr(token: str) -> bool:
     limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", "", token)
-    if len(limpio) < 2:
-        return True
-    if len(set(limpio.lower())) == 1:
+    if len(limpio) < 2 or len(set(limpio.lower())) == 1:
         return True
     if len(limpio) <= 6 and re.search(r"[A-Z]{2,}[a-z]+[A-Z]|[a-z]+[A-Z]{2,}", limpio):
         return True
@@ -384,58 +335,37 @@ def _es_token_basura_ocr(token: str) -> bool:
 def limpiar_lineas_ocr(texto_ocr: str) -> list[str]:
     lineas_limpias = []
     for linea in texto_ocr.splitlines():
-        limpia = linea.strip()
-        if not limpia:
-            continue
-
-        limpia = re.sub(r"\bSTREAM\b", " ", limpia, flags=re.IGNORECASE)
+        limpia = re.sub(r"\bSTREAM\b", " ", linea.strip(), flags=re.IGNORECASE)
         limpia = re.sub(r"\s+", " ", limpia).strip(" |")
-        if not limpia:
+        if not limpia or "_" in limpia or "=" in limpia or limpia.startswith("@"):
             continue
-
-        if "_" in limpia or "=" in limpia:
-            continue
-
         if re.fullmatch(r"\d{1,2}[:.\-]\d{1,2}(?:[:.\-]\d{2,4})?", limpia):
             continue
-
-        if limpia.startswith("@") or re.fullmatch(r"1\s+[xX]{1,2}\s+2", limpia):
+        if re.fullmatch(r"1\s+[xX]{1,2}\s+2", limpia):
             continue
-
         mayus = limpia.upper()
-        if any(palabra in mayus for palabra in PALABRAS_RUIDO):
+        if any(p in mayus for p in PALABRAS_RUIDO):
             continue
-
         tokens = limpia.split()
         if tokens and all(tok.isupper() and len(tok) <= 4 for tok in tokens):
             continue
-
         if tokens and all(_es_token_basura_ocr(tok) for tok in tokens):
             continue
-
-        letras = sum(c.isalpha() for c in limpia)
-        if letras < 2:
-            continue
-
-        lineas_limpias.append(limpia)
-
+        if sum(c.isalpha() for c in limpia) >= 2:
+            lineas_limpias.append(limpia)
     return lineas_limpias
 
 
 def _extraer_equipos_de_linea(linea: str) -> list[str]:
-    partes = re.split(
-        r"\s*(?:>|\bvs\.?\b|\s-\s|\d{1,2}:\d{2})\s*", linea, flags=re.IGNORECASE
-    )
+    partes = re.split(r"\s*(?:>|\bvs\.?\b|\s-\s|\d{1,2}:\d{2})\s*", linea, flags=re.IGNORECASE)
     encontrados: list[str] = []
     for parte in partes:
-        limpia_parte = re.sub(r"\b\d+\b", "", parte).strip(" -|>/\\")
-        limpia_parte = re.sub(r"\s+", " ", limpia_parte).strip()
-        if limpia_parte.isupper() and len(limpia_parte) <= 4:
+        limpia = re.sub(r"\b\d+\b", "", parte).strip(" -|>/\\")
+        limpia = re.sub(r"\s+", " ", limpia).strip()
+        if limpia.isupper() and len(limpia) <= 4 or _es_token_basura_ocr(limpia):
             continue
-        if _es_token_basura_ocr(limpia_parte):
-            continue
-        if 2 <= len(limpia_parte) <= 35 and limpia_parte not in encontrados:
-            encontrados.append(limpia_parte)
+        if 2 <= len(limpia) <= 35 and limpia not in encontrados:
+            encontrados.append(limpia)
     return encontrados
 
 
@@ -447,35 +377,24 @@ def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
     for linea in lineas:
         if re.search(r"[|{}~<>\\]", linea) and ">" not in linea:
             continue
-
         es_cruce = bool(
             ">" in linea
             or re.search(r"\bvs\.?\b", linea, flags=re.IGNORECASE)
             or re.search(r"\b\d{1,2}:\d{2}\b", linea)
         )
-
         if not es_cruce and re.search(r"\d", linea):
             continue
-
-        partes_linea = _extraer_equipos_de_linea(linea)
-        if es_cruce and len(partes_linea) >= 2:
-            for eq in partes_linea:
+        partes = _extraer_equipos_de_linea(linea)
+        if es_cruce and len(partes) >= 2:
+            for eq in partes:
                 if eq not in candidatos_cruce:
                     candidatos_cruce.append(eq)
-
-        for eq in partes_linea:
+        for eq in partes:
             if eq not in equipos:
                 equipos.append(eq)
 
-    if not candidatos_cruce and len(equipos) == 1:
-        palabras = equipos[0].split()
-        if len(palabras) == 2 and all(len(p) >= 3 and p[0].isupper() for p in palabras):
-            return palabras[0], palabras[1]
-
     fuente = candidatos_cruce if len(candidatos_cruce) >= 2 else equipos
-    local = fuente[0] if len(fuente) >= 1 else ""
-    visitante = fuente[1] if len(fuente) >= 2 else ""
-    return local, visitante
+    return (fuente[0] if len(fuente) >= 1 else "", fuente[1] if len(fuente) >= 2 else "")
 
 
 def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
@@ -486,14 +405,13 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
     if parejas:
         if len(parejas) >= 12:
             mitad = len(parejas) // 2
-            p_eq1 = parejas[:mitad]
-            p_eq2 = parejas[mitad:]
-            gf_l = round(sum(g1 for g1, _ in p_eq1) / len(p_eq1), 2)
-            gc_l = round(sum(g2 for _, g2 in p_eq1) / len(p_eq1), 2)
-            gf_v = round(sum(g1 for g1, _ in p_eq2) / len(p_eq2), 2)
-            gc_v = round(sum(g2 for _, g2 in p_eq2) / len(p_eq2), 2)
-            pct_o_l = round(sum(1 for a, b in p_eq1 if a + b > 2) / len(p_eq1) * 100.0, 1)
-            pct_o_v = round(sum(1 for a, b in p_eq2 if a + b > 2) / len(p_eq2) * 100.0, 1)
+            p1, p2 = parejas[:mitad], parejas[mitad:]
+            gf_l = round(sum(g1 for g1, _ in p1) / len(p1), 2)
+            gc_l = round(sum(g2 for _, g2 in p1) / len(p1), 2)
+            gf_v = round(sum(g1 for g1, _ in p2) / len(p2), 2)
+            gc_v = round(sum(g2 for _, g2 in p2) / len(p2), 2)
+            pct_o_l = round(sum(1 for a, b in p1 if a + b >= 3) / len(p1) * 100.0, 1)
+            pct_o_v = round(sum(1 for a, b in p2 if a + b >= 3) / len(p2) * 100.0, 1)
         else:
             gf_l = res["gf_prom"] if res["gf_prom"] is not None else 1.40
             gc_l = res["gc_prom"] if res["gc_prom"] is not None else 1.25
@@ -526,13 +444,11 @@ def _rho_ajustado_por_empate(cuota_empate: float | None) -> float:
     rho_base = -0.07
     if not cuota_empate or cuota_empate <= 1.05:
         return rho_base
-    prob_imp_empate = 1.0 / cuota_empate
-    if prob_imp_empate >= 0.29:
-        extra = min(0.06, (prob_imp_empate - 0.29) * 0.35)
-        return round(max(-0.13, rho_base - extra), 3)
-    if prob_imp_empate <= 0.23:
-        suave = min(0.05, (0.23 - prob_imp_empate) * 0.35)
-        return round(min(-0.02, rho_base + suave), 3)
+    prob_imp = 1.0 / cuota_empate
+    if prob_imp >= 0.29:
+        return round(max(-0.13, rho_base - min(0.06, (prob_imp - 0.29) * 0.35)), 3)
+    if prob_imp <= 0.23:
+        return round(min(-0.02, rho_base + min(0.05, (0.23 - prob_imp) * 0.35)), 3)
     return rho_base
 
 
@@ -541,13 +457,11 @@ def calcular_xg_moderado(
     gc_local_10: float,
     gf_vis_10: float,
     gc_vis_10: float,
-    goles_h2h_prom: float | None = None,
     pais_local: str = "",
     pais_visitante: str = "",
     cuota_empate: float | None = None,
     pct_over_local: float | None = None,
     pct_over_vis: float | None = None,
-    peso_h2h: float = 0.12,
     factor_localia: float = 0.05,
 ) -> tuple[float, float]:
     gf_l = min(max(gf_local_10, 0.15), 3.8)
@@ -558,18 +472,15 @@ def calcular_xg_moderado(
     xg_local = ((gf_l + gc_v) / 2.0) * (1.0 + factor_localia)
     xg_visitante = ((gf_v + gc_l) / 2.0) * (1.0 - factor_localia)
 
-    fac_pais_l = obtener_factor_pais(pais_local)
-    fac_pais_v = obtener_factor_pais(pais_visitante)
-    fac_pais_medio = (fac_pais_l + fac_pais_v) / 2.0
-    xg_local *= fac_pais_medio
-    xg_visitante *= fac_pais_medio
+    fac_pais = (obtener_factor_pais(pais_local) + obtener_factor_pais(pais_visitante)) / 2.0
+    xg_local *= fac_pais
+    xg_visitante *= fac_pais
 
     if pct_over_local is not None and pct_over_vis is not None:
-        pct_medio_over = (pct_over_local + pct_over_vis) / 2.0
-        ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.90
-        ajuste_tendencia = min(1.42, max(0.75, ajuste_tendencia))
-        xg_local *= ajuste_tendencia
-        xg_visitante *= ajuste_tendencia
+        pct_medio = (pct_over_local + pct_over_vis) / 2.0
+        ajuste = min(1.42, max(0.75, 1.0 + ((pct_medio - 50.0) / 100.0) * 0.90))
+        xg_local *= ajuste
+        xg_visitante *= ajuste
 
     if min(gc_l, gc_v) < 0.80:
         xg_local *= 0.97
@@ -579,21 +490,12 @@ def calcular_xg_moderado(
         xg_local *= 0.97
         xg_visitante *= 0.97
 
-    if goles_h2h_prom is not None and goles_h2h_prom > 0:
-        h2h_mod = min(max(goles_h2h_prom, 0.5), 5.0)
-        total_base = xg_local + xg_visitante
-        total_ajustado = ((1.0 - peso_h2h) * total_base) + (peso_h2h * h2h_mod)
-        if total_base > 0:
-            factor = total_ajustado / total_base
-            xg_local *= factor
-            xg_visitante *= factor
-
     return round(max(0.15, xg_local), 2), round(max(0.15, xg_visitante), 2)
 
 
 def poisson_pmf(k: int, lam: float) -> float:
-    lam_seguro = max(0.01, float(lam))
-    return math.exp(-lam_seguro + k * math.log(lam_seguro) - math.lgamma(k + 1))
+    lam_s = max(0.01, float(lam))
+    return math.exp(-lam_s + k * math.log(lam_s) - math.lgamma(k + 1))
 
 
 def _tau_dixon_coles(x: int, y: int, lam_x: float, lam_y: float, rho: float = -0.07) -> float:
@@ -614,8 +516,8 @@ def calcular_probabilidades_goles(
     cuota_empate: float | None = None,
     cuota_over: float | None = None,
     cuota_under: float | None = None,
-    umbral_over: float = UMBRAL_XG_MIN_OVER_25_DEF,
-    umbral_under: float = UMBRAL_XG_MAX_UNDER_25_DEF,
+    xg_min_over_25: float = XG_MIN_OVER_25_DEF,
+    xg_max_under_25: float = XG_MAX_UNDER_25_DEF,
     prob_min_senal: float = PROB_MIN_SENAL_DEF,
     ev_min_senal: float = EV_MIN_SENAL_DEF,
     cuota_max_senal: float = CUOTA_MAX_SENAL_DEF,
@@ -634,9 +536,9 @@ def calcular_probabilidades_goles(
             py = poisson_pmf(y, xg_visitante)
             tau = _tau_dixon_coles(x, y, xg_local, xg_visitante, rho=rho)
             prob = max(0.0, px * py * tau)
-
             marcadores_prob[f"{x}-{y}"] = prob
-            if (x + y) > 2:
+
+            if (x + y) >= 3:
                 prob_over_25 += prob
             else:
                 prob_under_25 += prob
@@ -654,25 +556,30 @@ def calcular_probabilidades_goles(
     ev_over = ((prob_over_25 / 100.0) * cuota_over) - 1.0 if cuota_over else None
     ev_under = ((prob_under_25 / 100.0) * cuota_under) - 1.0 if cuota_under else None
 
-    valido_over = prob_over_25 >= prob_min_senal and prob_over_25 > prob_under_25
-    valido_under = prob_under_25 >= prob_min_senal and prob_under_25 > prob_over_25
+    # Criterio claro: mínimo 3 goles para +2.5 y máximo 2 goles para -2.5
+    criterio_over = (
+        xg_total >= xg_min_over_25
+        and prob_over_25 >= prob_min_senal
+        and prob_over_25 > prob_under_25
+        and ((cuota_over is None) or (cuota_over <= cuota_max_senal))
+        and ((ev_over is None) or (ev_over > 0.0 and ev_over >= ev_min_senal))
+    )
+    criterio_under = (
+        xg_total <= xg_max_under_25
+        and prob_under_25 >= prob_min_senal
+        and prob_under_25 > prob_over_25
+        and ((cuota_under is None) or (cuota_under <= cuota_max_senal))
+        and ((ev_under is None) or (ev_under > 0.0 and ev_under >= ev_min_senal))
+    )
 
-    ok_cuota_over = (cuota_over is None) or (cuota_over <= cuota_max_senal)
-    ok_cuota_under = (cuota_under is None) or (cuota_under <= cuota_max_senal)
-
-    ok_ev_over = (ev_over is None) or (ev_over > 0.0 and ev_over >= ev_min_senal)
-    ok_ev_under = (ev_under is None) or (ev_under > 0.0 and ev_under >= ev_min_senal)
-
-    if valido_over and ok_cuota_over and ok_ev_over:
+    if criterio_over:
         senal = "SÍ APOSTAR +2.5"
-    elif valido_under and ok_cuota_under and ok_ev_under:
+    elif criterio_under:
         senal = "SÍ APOSTAR -2.5"
     else:
         senal = "NO APOSTAR"
 
-    top_marcadores = sorted(
-        marcadores_prob.items(), key=lambda item: item[1], reverse=True
-    )[:5]
+    top_marcadores = sorted(marcadores_prob.items(), key=lambda item: item[1], reverse=True)[:5]
 
     return {
         "xg_total": xg_total,
@@ -682,24 +589,16 @@ def calcular_probabilidades_goles(
         "ev_over": ev_over,
         "ev_under": ev_under,
         "senal": senal,
-        "top_marcadores": [
-            {"marcador": m, "prob": round(p * 100.0, 1)} for m, p in top_marcadores
-        ],
+        "top_marcadores": [{"marcador": m, "prob": round(p * 100.0, 1)} for m, p in top_marcadores],
     }
 
 
 def _estilo_senal(val: str) -> str:
     texto = str(val or "").strip().upper()
     if texto.startswith("SÍ APOSTAR"):
-        return (
-            "background-color: #dcfce7; color: #166534; "
-            "font-weight: 700; border-radius: 4px;"
-        )
+        return "background-color: #dcfce7; color: #166534; font-weight: 700;"
     if texto == "NO APOSTAR":
-        return (
-            "background-color: #fee2e2; color: #991b1b; "
-            "font-weight: 700; border-radius: 4px;"
-        )
+        return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
     return ""
 
 
@@ -723,15 +622,13 @@ def _crear_estado_partido(idx: int) -> dict:
 
 
 def _limpiar_todo() -> None:
-    st.session_state["lote_individual"] = [
-        _crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)
-    ]
+    st.session_state["lote_individual"] = [_crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)]
     st.session_state["resumen_lote_individual"] = []
     st.session_state["uploader_version"] = st.session_state.get("uploader_version", 0) + 1
     st.session_state["pais_local_txt"] = ""
     st.session_state["pais_visitante_txt"] = ""
-    st.session_state["umbral_over_input"] = UMBRAL_XG_MIN_OVER_25_DEF
-    st.session_state["umbral_under_input"] = UMBRAL_XG_MAX_UNDER_25_DEF
+    st.session_state["xg_min_over_input"] = XG_MIN_OVER_25_DEF
+    st.session_state["xg_max_under_input"] = XG_MAX_UNDER_25_DEF
     st.session_state["prob_min_input"] = PROB_MIN_SENAL_DEF
     st.session_state["ev_min_input"] = EV_MIN_SENAL_DEF
     st.session_state["cuota_max_input"] = CUOTA_MAX_SENAL_DEF
@@ -751,30 +648,22 @@ def _limpiar_todo() -> None:
 
 
 def _inicializar_estado() -> None:
-    if "lote_individual" not in st.session_state:
-        st.session_state["lote_individual"] = [
-            _crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)
-        ]
-    if "resumen_lote_individual" not in st.session_state:
-        st.session_state["resumen_lote_individual"] = []
-    if "uploader_version" not in st.session_state:
-        st.session_state["uploader_version"] = 0
-    if "pais_local_txt" not in st.session_state:
-        st.session_state["pais_local_txt"] = ""
-    if "pais_visitante_txt" not in st.session_state:
-        st.session_state["pais_visitante_txt"] = ""
-    if "umbral_over_input" not in st.session_state:
-        st.session_state["umbral_over_input"] = UMBRAL_XG_MIN_OVER_25_DEF
-    if "umbral_under_input" not in st.session_state:
-        st.session_state["umbral_under_input"] = UMBRAL_XG_MAX_UNDER_25_DEF
-    if "prob_min_input" not in st.session_state:
-        st.session_state["prob_min_input"] = PROB_MIN_SENAL_DEF
-    if "ev_min_input" not in st.session_state:
-        st.session_state["ev_min_input"] = EV_MIN_SENAL_DEF
-    if "cuota_max_input" not in st.session_state:
-        st.session_state["cuota_max_input"] = CUOTA_MAX_SENAL_DEF
-    if "solo_activos" not in st.session_state:
-        st.session_state["solo_activos"] = False
+    defaults = {
+        "lote_individual": [_crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)],
+        "resumen_lote_individual": [],
+        "uploader_version": 0,
+        "pais_local_txt": "",
+        "pais_visitante_txt": "",
+        "xg_min_over_input": XG_MIN_OVER_25_DEF,
+        "xg_max_under_input": XG_MAX_UNDER_25_DEF,
+        "prob_min_input": PROB_MIN_SENAL_DEF,
+        "ev_min_input": EV_MIN_SENAL_DEF,
+        "cuota_max_input": CUOTA_MAX_SENAL_DEF,
+        "solo_activos": False,
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
 
 
 def _aplicar_ocr_automatico(idx: int, partido: dict, img_bytes: bytes) -> None:
@@ -808,12 +697,12 @@ def _aplicar_ocr_automatico(idx: int, partido: dict, img_bytes: bytes) -> None:
 def main() -> None:
     _inicializar_estado()
     up_ver = st.session_state["uploader_version"]
-    st.title("⚽ Detector de Goles (+2.5 / -2.5) — 10 Partidos Separados")
+    st.title("⚽ Detector de Goles (+2.5 / -2.5)")
 
     col_top_1, col_top_2 = st.columns([4, 1])
     with col_top_1:
         st.caption(
-            "Cada captura se lee automáticamente al subirla. Revisa o ajusta datos y cuotas, y pulsa Calcular todos los partidos."
+            "Criterio: mínimo 3 goles proyectados para +2,5 y máximo 2 goles proyectados para -2,5, con EV > 0 cuando hay cuota."
         )
     with col_top_2:
         if st.button("🧹 Limpiar todo", key="btn_limpiar_arriba", use_container_width=True):
@@ -824,19 +713,19 @@ def main() -> None:
         st.header("Ajustes")
         pais_local_txt = st.text_input("País / Liga Local (opcional)", key="pais_local_txt")
         pais_visitante_txt = st.text_input("País / Liga Visitante (opcional)", key="pais_visitante_txt")
-        umbral_over_input = st.number_input(
-            "Umbral xG mínimo +2.5",
+        xg_min_over_input = st.number_input(
+            "xG mínimo para +2,5 (mín. 3 goles)",
             min_value=2.00,
             max_value=4.50,
             step=0.05,
-            key="umbral_over_input",
+            key="xg_min_over_input",
         )
-        umbral_under_input = st.number_input(
-            "Umbral xG máximo -2.5",
+        xg_max_under_input = st.number_input(
+            "xG máximo para -2,5 (máx. 2 goles)",
             min_value=1.00,
             max_value=3.00,
             step=0.05,
-            key="umbral_under_input",
+            key="xg_max_under_input",
         )
         prob_min_input = st.number_input(
             "Probabilidad mínima señal (%)",
@@ -872,7 +761,7 @@ def main() -> None:
 
         with st.expander(titulo, expanded=(idx == 0)):
             img_subida = st.file_uploader(
-                f"Captura Partido {idx + 1} (se lee automáticamente al subir archivo)",
+                f"Captura Partido {idx + 1}",
                 type=["png", "jpg", "jpeg", "webp"],
                 key=f"cap_{idx}_v{up_ver}",
             )
@@ -887,7 +776,7 @@ def main() -> None:
 
                 st.image(
                     img_subida,
-                    caption=f"Captura {idx + 1} ({img_subida.name}) — leída automáticamente",
+                    caption=f"Captura {idx + 1} ({img_subida.name})",
                     width=340,
                 )
             elif partido.get("ocr_firma"):
@@ -897,14 +786,12 @@ def main() -> None:
                 st.caption(f"Marcadores detectados: {partido['marcadores_txt']}")
 
             c_eq1, c_eq2 = st.columns(2)
-            with c_eq1:
-                partido["local"] = st.text_input(
-                    "Equipo Local", value=partido["local"], key=f"loc_{idx}"
-                )
-            with c_eq2:
-                partido["visitante"] = st.text_input(
-                    "Equipo Visitante", value=partido["visitante"], key=f"vis_{idx}"
-                )
+            partido["local"] = c_eq1.text_input(
+                "Equipo Local", value=partido["local"], key=f"loc_{idx}"
+            )
+            partido["visitante"] = c_eq2.text_input(
+                "Equipo Visitante", value=partido["visitante"], key=f"vis_{idx}"
+            )
 
             s1, s2, s3, s4, s5, s6 = st.columns(6)
             partido["gf_l"] = s1.number_input(
@@ -956,8 +843,8 @@ def main() -> None:
                 cuota_empate=cx,
                 cuota_over=c_ov,
                 cuota_under=c_un,
-                umbral_over=float(umbral_over_input),
-                umbral_under=float(umbral_under_input),
+                xg_min_over_25=float(xg_min_over_input),
+                xg_max_under_25=float(xg_max_under_input),
                 prob_min_senal=float(prob_min_input),
                 ev_min_senal=float(ev_min_input),
                 cuota_max_senal=float(cuota_max_input),
@@ -1001,24 +888,16 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
-        tabla = tabla_total
-        if solo_activos:
-            tabla = [r for r in tabla if str(r["Señal"]).startswith("SÍ APOSTAR")]
-
+        tabla = [r for r in tabla_total if str(r["Señal"]).startswith("SÍ APOSTAR")] if solo_activos else tabla_total
         df_res = pd.DataFrame(tabla)
         if not df_res.empty and "Señal" in df_res.columns:
-            estilo = df_res.style.map(_estilo_senal, subset=["Señal"])
             st.dataframe(
-                estilo,
+                df_res.style.map(_estilo_senal, subset=["Señal"]),
                 use_container_width=True,
                 hide_index=True,
             )
         else:
-            st.dataframe(
-                df_res,
-                use_container_width=True,
-                hide_index=True,
-            )
+            st.dataframe(df_res, use_container_width=True, hide_index=True)
 
 
 if __name__ == "__main__":
