@@ -783,6 +783,25 @@ def _crear_estado_partido(idx: int) -> dict:
     }
 
 
+def _limpiar_todo() -> None:
+    st.session_state["lote_individual"] = [
+        _crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)
+    ]
+    st.session_state["resumen_lote_individual"] = []
+    for idx in range(NUM_PARTIDOS_LOTE):
+        st.session_state[f"loc_{idx}"] = ""
+        st.session_state[f"vis_{idx}"] = ""
+        st.session_state[f"gfl_{idx}"] = 1.40
+        st.session_state[f"gcl_{idx}"] = 1.25
+        st.session_state[f"gfv_{idx}"] = 1.30
+        st.session_state[f"gcv_{idx}"] = 1.25
+        st.session_state[f"ovl_{idx}"] = 50.0
+        st.session_state[f"ovv_{idx}"] = 50.0
+        st.session_state[f"c1_{idx}"] = ""
+        st.session_state[f"cx_{idx}"] = ""
+        st.session_state[f"c2_{idx}"] = ""
+
+
 def _inicializar_estado() -> None:
     if "lote_individual" not in st.session_state:
         st.session_state["lote_individual"] = [
@@ -795,20 +814,23 @@ def _inicializar_estado() -> None:
 def main() -> None:
     _inicializar_estado()
     st.title("⚽ Detector de Goles (+2.5 / -2.5) — 10 Partidos Separados")
-    st.caption(
-        "Cada partido tiene su propia captura, vista previa, datos de los últimos partidos y cuotas 1X2 de Winamax. "
-        "Al terminar, pulsa «Calcular todos los partidos»."
-    )
+
+    col_top_1, col_top_2 = st.columns([4, 1])
+    with col_top_1:
+        st.caption(
+            "Cada partido tiene su propia captura, vista previa compacta, datos de los últimos partidos y cuotas 1X2 de Winamax."
+        )
+    with col_top_2:
+        if st.button("🧹 Limpiar todo", key="btn_limpiar_arriba", use_container_width=True):
+            _limpiar_todo()
+            st.rerun()
 
     with st.sidebar:
         st.header("Ajustes")
         pais_local_txt = st.text_input("País / Liga Local (opcional)", value="")
         pais_visitante_txt = st.text_input("País / Liga Visitante (opcional)", value="")
-        if st.button("🧹 Reiniciar los 10 partidos"):
-            st.session_state["lote_individual"] = [
-                _crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)
-            ]
-            st.session_state["resumen_lote_individual"] = []
+        if st.button("🧹 Limpiar todo", key="btn_limpiar_sidebar"):
+            _limpiar_todo()
             st.rerun()
 
     for idx in range(NUM_PARTIDOS_LOTE):
@@ -833,8 +855,8 @@ def main() -> None:
             if img_subida is not None:
                 st.image(
                     img_subida,
-                    caption=f"Vista previa — Partido {idx + 1} ({img_subida.name})",
-                    use_container_width=True,
+                    caption=f"Captura {idx + 1} ({img_subida.name})",
+                    width=340,
                 )
 
             if img_subida is not None and leer_ocr:
@@ -844,8 +866,10 @@ def main() -> None:
                 datos = extraer_datos_captura_lote(texto_ocr, texto_franja)
                 if datos["local"]:
                     partido["local"] = datos["local"]
+                    st.session_state[f"loc_{idx}"] = datos["local"]
                 if datos["visitante"]:
                     partido["visitante"] = datos["visitante"]
+                    st.session_state[f"vis_{idx}"] = datos["visitante"]
                 partido["gf_l"] = datos["gf_local"]
                 partido["gc_l"] = datos["gc_local"]
                 partido["gf_v"] = datos["gf_vis"]
@@ -853,6 +877,12 @@ def main() -> None:
                 partido["over_l"] = datos["pct_over_local"]
                 partido["over_v"] = datos["pct_over_vis"]
                 partido["marcadores_txt"] = ", ".join(datos["marcadores"][:10])
+                st.session_state[f"gfl_{idx}"] = datos["gf_local"]
+                st.session_state[f"gcl_{idx}"] = datos["gc_local"]
+                st.session_state[f"gfv_{idx}"] = datos["gf_vis"]
+                st.session_state[f"gcv_{idx}"] = datos["gc_vis"]
+                st.session_state[f"ovl_{idx}"] = datos["pct_over_local"]
+                st.session_state[f"ovv_{idx}"] = datos["pct_over_vis"]
                 st.rerun()
 
             if partido["marcadores_txt"]:
