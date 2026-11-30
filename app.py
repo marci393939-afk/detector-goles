@@ -1238,9 +1238,7 @@ def main() -> None:
                 except Exception as exc:
                     st.session_state["api_warn_msg"] = f"Error consultando la API: {exc}"
     with b2:
-        if st.button("🧹 Limpiar todo"):
-            _restablecer_valores()
-            st.rerun()
+        st.button("🧹 Limpiar todo", on_click=_restablecer_valores)
 
     if st.session_state.get("api_info_msg"):
         st.info(st.session_state["api_info_msg"])
