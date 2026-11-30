@@ -608,7 +608,6 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
         return []
 
     marcadores: list[tuple[int, int]] = []
-    goles_sueltos: list[int] = []
 
     for linea in texto.splitlines():
         l_limpia = linea.strip()
@@ -616,23 +615,12 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
             continue
 
         parejas = list(
-            re.finditer(r"(?<![.,\d])(\d{1,2})\s*[-–:]\s*(\d{1,2})(?![.,\d])", l_limpia)
+            re.finditer(r"(?<![.,\d])(\d)\s*[-–:]\s*(\d)(?![.,\d])", l_limpia)
         )
-        if parejas:
-            goles_sueltos.clear()
-            for m in parejas:
-                g1, g2 = int(m.group(1)), int(m.group(2))
-                if g1 <= 7 and g2 <= 7:
-                    marcadores.append((g1, g2))
-            continue
-
-        for tok in re.findall(r"\b\d{1,2}\b", l_limpia):
-            val = int(tok)
-            if val <= 7:
-                goles_sueltos.append(val)
-                if len(goles_sueltos) == 2:
-                    marcadores.append((goles_sueltos[0], goles_sueltos[1]))
-                    goles_sueltos.clear()
+        for m in parejas:
+            g1, g2 = int(m.group(1)), int(m.group(2))
+            if 0 <= g1 <= 6 and 0 <= g2 <= 6:
+                marcadores.append((g1, g2))
 
     return marcadores[:limite] if limite > 0 else marcadores
 
@@ -675,7 +663,7 @@ def _estimar_gf_gc_por_posicion(
     idx_marcadores = [
         idx
         for idx, l in enumerate(lineas_utiles)
-        if re.search(r"(?<![.,\d])\d{1,2}\s*[-–:]\s*\d{1,2}(?![.,\d])", l)
+        if re.search(r"(?<![.,\d])\d\s*[-–:]\s*\d(?![.,\d])", l)
     ]
 
     if len(idx_marcadores) != len(parejas):
@@ -712,7 +700,7 @@ def _estimar_gf_gc_por_posicion(
             resueltos += 1
         elif match_misma:
             pos_eq = n_misma.find(tokens_obj[0])
-            m_match = re.search(r"(?<![.,\d])\d{1,2}\s*[-–:]\s*\d{1,2}(?![.,\d])", n_misma)
+            m_match = re.search(r"(?<![.,\d])\d\s*[-–:]\s*\d(?![.,\d])", n_misma)
             if m_match and pos_eq >= 0:
                 if pos_eq < m_match.start():
                     gf_sum += g1
@@ -735,20 +723,20 @@ def _estimar_gf_gc_por_posicion(
 
     total = len(parejas)
     return (
-        round(min(2.80, max(0.25, gf_sum / total)), 2),
-        round(min(2.80, max(0.25, gc_sum / total)), 2),
+        round(min(2.60, max(0.30, gf_sum / total)), 2),
+        round(min(2.60, max(0.30, gc_sum / total)), 2),
     )
 
 
 def _resumen_bloque_equipo(texto_bloque: str, parejas_bloque: list[tuple[int, int]]) -> dict:
     total = len(parejas_bloque)
-    if total == 0:
+    if total < 5:
         return {
-            "gf": 1.30,
-            "gc": 1.20,
+            "gf": 1.20,
+            "gc": 1.15,
             "pct_over": 50.0,
             "pct_under": 50.0,
-            "marcadores": [],
+            "marcadores": [f"{a}-{b}" for a, b in parejas_bloque],
         }
 
     over_count = sum(1 for a, b in parejas_bloque if (a + b) > 2)
@@ -759,8 +747,8 @@ def _resumen_bloque_equipo(texto_bloque: str, parejas_bloque: list[tuple[int, in
     if gf_pos is not None and gc_pos is not None:
         gf_prom, gc_prom = gf_pos, gc_pos
     else:
-        gf_prom = round(min(2.80, max(0.25, sum(a for a, _ in parejas_bloque) / total)), 2)
-        gc_prom = round(min(2.80, max(0.25, sum(b for _, b in parejas_bloque) / total)), 2)
+        gf_prom = round(min(2.60, max(0.30, sum(a for a, _ in parejas_bloque) / total)), 2)
+        gc_prom = round(min(2.60, max(0.30, sum(b for _, b in parejas_bloque) / total)), 2)
 
     return {
         "gf": gf_prom,
@@ -792,6 +780,8 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
             "gf_prom": None,
             "gc_prom": None,
             "parejas": [],
+            "raw_ocr": texto_ocr.strip(),
+            "raw_franja": texto_franja.strip(),
         }
 
     resumen = _resumen_bloque_equipo(texto_ocr, parejas)
@@ -803,6 +793,8 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
         "gf_prom": resumen["gf"],
         "gc_prom": resumen["gc"],
         "parejas": parejas,
+        "raw_ocr": texto_ocr.strip(),
+        "raw_franja": texto_franja.strip(),
     }
 
 
@@ -999,8 +991,8 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
     else:
         res_l = _resumen_bloque_equipo(texto_ocr, parejas_total[:10])
         res_v = {
-            "gf": max(0.40, round(res_l["gc"] * 0.90 + 0.05, 2)),
-            "gc": max(0.40, round(res_l["gf"] * 0.90 + 0.05, 2)),
+            "gf": max(0.45, round(res_l["gc"] * 0.90 + 0.05, 2)),
+            "gc": max(0.45, round(res_l["gf"] * 0.90 + 0.05, 2)),
             "pct_over": res_l["pct_over"],
             "pct_under": res_l["pct_under"],
             "marcadores": [],
@@ -1019,6 +1011,8 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
         "pct_under_vis": res_v["pct_under"],
         "total_marcadores": len(parejas_total),
         "marcadores": [f"{a}-{b}" for a, b in parejas_total[:20]],
+        "raw_ocr": texto_ocr.strip(),
+        "raw_franja": texto_franja.strip(),
     }
 
 
@@ -1483,12 +1477,22 @@ def renderizar_resultado_rapido(
                 f"GF {ocr_res_1.get('gf_prom', 0):.2f} / GC {ocr_res_1.get('gc_prom', 0):.2f} · "
                 f"{ocr_res_1['pct_over']:.0f}% +2.5 / {ocr_res_1['pct_under']:.0f}% -2.5"
             )
+        if ocr_res_1.get("raw_franja"):
+            st.text_area("OCR Franja Cap. 1 (raw)", value=ocr_res_1["raw_franja"], height=90)
+        if ocr_res_1.get("raw_ocr"):
+            st.text_area("OCR Completo Cap. 1 (raw)", value=ocr_res_1["raw_ocr"], height=120)
+
         if ocr_res_2.get("total", 0) > 0:
             st.caption(
                 f"Captura 2 ({ocr_res_2['total']}): {', '.join(ocr_res_2['marcadores'])} → "
                 f"GF {ocr_res_2.get('gf_prom', 0):.2f} / GC {ocr_res_2.get('gc_prom', 0):.2f} · "
                 f"{ocr_res_2['pct_over']:.0f}% +2.5 / {ocr_res_2['pct_under']:.0f}% -2.5"
             )
+        if ocr_res_2.get("raw_franja"):
+            st.text_area("OCR Franja Cap. 2 (raw)", value=ocr_res_2["raw_franja"], height=90)
+        if ocr_res_2.get("raw_ocr"):
+            st.text_area("OCR Completo Cap. 2 (raw)", value=ocr_res_2["raw_ocr"], height=120)
+
         st.caption(
             f"Local: {pct_eq['over_local']:.1f}% +2.5 / {pct_eq['under_local']:.1f}% -2.5 · "
             f"Visitante: {pct_eq['over_vis']:.1f}% +2.5 / {pct_eq['under_vis']:.1f}% -2.5"
@@ -1529,16 +1533,18 @@ def procesar_lote_10_partidos(
         datos_ocr = {
             "local": local_manual or f"Local {idx}",
             "visitante": vis_manual or f"Visitante {idx}",
-            "gf_local": 1.35,
-            "gc_local": 1.20,
-            "gf_vis": 1.30,
-            "gc_vis": 1.20,
+            "gf_local": 1.25,
+            "gc_local": 1.15,
+            "gf_vis": 1.20,
+            "gc_vis": 1.15,
             "pct_over_local": 50.0,
             "pct_under_local": 50.0,
             "pct_over_vis": 50.0,
             "pct_under_vis": 50.0,
             "total_marcadores": 0,
             "marcadores": [],
+            "raw_ocr": "",
+            "raw_franja": "",
         }
 
         if archivo is not None:
@@ -1930,11 +1936,25 @@ with tab_lote:
                 renderizar_bloque_top_3(item["top_3"])
 
                 d_ocr = item["datos_ocr"]
-                if d_ocr["total_marcadores"] > 0:
-                    st.caption(
-                        f"Marcadores OCR ({d_ocr['total_marcadores']}): {', '.join(d_ocr['marcadores'])} · "
-                        f"Local GF/GC {d_ocr['gf_local']:.2f}/{d_ocr['gc_local']:.2f} ({d_ocr['pct_over_local']:.0f}% +2.5) · "
-                        f"Visitante GF/GC {d_ocr['gf_vis']:.2f}/{d_ocr['gc_vis']:.2f} ({d_ocr['pct_over_vis']:.0f}% +2.5)"
+                marc_txt = ", ".join(d_ocr["marcadores"]) if d_ocr["marcadores"] else "ninguno"
+                st.caption(
+                    f"Marcadores OCR ({d_ocr['total_marcadores']}): {marc_txt} · "
+                    f"Local GF/GC {d_ocr['gf_local']:.2f}/{d_ocr['gc_local']:.2f} ({d_ocr['pct_over_local']:.0f}% +2.5) · "
+                    f"Visitante GF/GC {d_ocr['gf_vis']:.2f}/{d_ocr['gc_vis']:.2f} ({d_ocr['pct_over_vis']:.0f}% +2.5)"
+                )
+                if d_ocr.get("raw_franja"):
+                    st.text_area(
+                        f"OCR Franja P{item['n']} (raw)",
+                        value=d_ocr["raw_franja"],
+                        height=85,
+                        key=f"raw_franja_p{item['n']}_{nonce}",
+                    )
+                if d_ocr.get("raw_ocr"):
+                    st.text_area(
+                        f"OCR Completo P{item['n']} (raw)",
+                        value=d_ocr["raw_ocr"],
+                        height=115,
+                        key=f"raw_full_p{item['n']}_{nonce}",
                     )
                 if ev.get("desglose"):
                     st.dataframe(ev["desglose"], width="stretch", hide_index=True)
@@ -1973,6 +1993,8 @@ with tab_simple:
         "pct_under": None,
         "gf_prom": None,
         "gc_prom": None,
+        "raw_ocr": "",
+        "raw_franja": "",
     }
     ocr_res_2: dict = {
         "marcadores": [],
@@ -1981,6 +2003,8 @@ with tab_simple:
         "pct_under": None,
         "gf_prom": None,
         "gc_prom": None,
+        "raw_ocr": "",
+        "raw_franja": "",
     }
     local_sugerido = ""
     visitante_sugerido = ""
