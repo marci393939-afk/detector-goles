@@ -158,6 +158,8 @@ PALABRAS_RUIDO = {
     "AMBOS",
     "FLASHSCORE",
     "PARTIDO",
+    "PARTIDOS",
+    "PARTICOS",
     "RESUMEN",
     "ESTADISTICAS",
     "BET>",
@@ -186,6 +188,9 @@ PALABRAS_RUIDO = {
     "PARTIOOS",
     "COPAN",
     "CASA",
+    "GLINMOS",
+    "MUSEIIC",
+    "MUNA",
 }
 
 VALORES_POR_DEFECTO = {
@@ -630,7 +635,9 @@ def _detectar_equipo_titulo_ocr(texto_ocr: str) -> str:
         m = re.search(r"ultimos partidos:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE)
         if m:
             limpio = re.sub(r"[^a-z0-9\s]", " ", m.group(1)).strip()
-            return re.sub(r"\s+", " ", limpio)
+            limpio = re.sub(r"\s+", " ", limpio)
+            if _es_nombre_equipo_valido(limpio.title()):
+                return limpio
     return ""
 
 
@@ -792,24 +799,6 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
     }
 
 
-def _es_nombre_equipo_valido(nombre: str) -> bool:
-    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.]", "", nombre).strip()
-    if len(limpio) < 3 or len(limpio) > 30:
-        return False
-    palabras = limpio.split()
-    if not palabras or len(palabras) > 4:
-        return False
-    if len(palabras) == 1 and len(palabras[0]) <= 2:
-        return False
-    if all(len(p) <= 2 for p in palabras):
-        return False
-    if normalizar_texto(limpio) in {"casa", "fuera", "local", "visitante"}:
-        return False
-    if sum(c.isalpha() for c in limpio) < 3:
-        return False
-    return True
-
-
 def _es_token_basura_ocr(token: str) -> bool:
     limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", "", token)
     if len(limpio) < 2:
@@ -818,7 +807,34 @@ def _es_token_basura_ocr(token: str) -> bool:
         return True
     if len(limpio) <= 6 and re.search(r"[A-Z]{2,}[a-z]+[A-Z]|[a-z]+[A-Z]{2,}", limpio):
         return True
+    if re.search(r"(?:IC|II|MM|NN|SS|TT|OO|AA|EE|UU)[A-Z]{2,}", limpio):
+        return True
     return False
+
+
+def _es_nombre_equipo_valido(nombre: str) -> bool:
+    if ":" in nombre or "/" in nombre or "\\" in nombre:
+        return False
+    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.]", "", nombre).strip()
+    if len(limpio) < 3 or len(limpio) > 26:
+        return False
+    palabras = limpio.split()
+    if not palabras or len(palabras) > 3:
+        return False
+    if len(palabras) == 1 and len(palabras[0]) <= 2:
+        return False
+    if all(len(p) <= 2 for p in palabras):
+        return False
+    if normalizar_texto(limpio) in {"casa", "fuera", "local", "visitante"}:
+        return False
+    mayus = normalizar_texto(limpio).upper()
+    if any(palabra in mayus for palabra in PALABRAS_RUIDO):
+        return False
+    if any(_es_token_basura_ocr(p) for p in palabras):
+        return False
+    if sum(c.isalpha() for c in limpio) < 3:
+        return False
+    return True
 
 
 def limpiar_lineas_ocr(texto_ocr: str) -> list[str]:
@@ -865,13 +881,13 @@ def _extraer_equipos_de_linea(linea: str) -> list[str]:
     )
     encontrados: list[str] = []
     for parte in partes:
+        if ":" in parte:
+            continue
         limpia_parte = re.sub(r"\b\d+\b", "", parte).strip(" -./")
         limpia_parte = re.sub(r"\s+", " ", limpia_parte).strip()
         if not _es_nombre_equipo_valido(limpia_parte):
             continue
         if limpia_parte.isupper() and len(limpia_parte) <= 4:
-            continue
-        if _es_token_basura_ocr(limpia_parte):
             continue
         if limpia_parte not in encontrados:
             encontrados.append(limpia_parte)
@@ -924,7 +940,9 @@ def _dividir_texto_por_bloques_ultimos_partidos(texto_ocr: str) -> tuple[str, st
         if m:
             idx_sep = idx
             limpio = re.sub(r"[^a-z0-9\s]", " ", m.group(1)).strip()
-            nombre_abajo = re.sub(r"\s+", " ", limpio).title()
+            candidato = re.sub(r"\s+", " ", limpio).title()
+            if _es_nombre_equipo_valido(candidato):
+                nombre_abajo = candidato
             break
 
     if idx_sep is None:
@@ -1055,9 +1073,14 @@ def calcular_xg_moderado(
         imp_u = 1.0 / cuota_under_25
         if (imp_o + imp_u) > 0:
             prob_o_mercado = imp_o / (imp_o + imp_u)
-            if prob_o_mercado < 0.50 and (xg_local + xg_visitante) > 2.65:
-                xg_local *= 0.92
-                xg_visitante *= 0.92
+            if prob_o_mercado < 0.48:
+                f_under = max(0.76, 0.88 - ((0.48 - prob_o_mercado) * 0.50))
+                xg_local *= f_under
+                xg_visitante *= f_under
+            elif prob_o_mercado > 0.55:
+                f_over = min(1.12, 1.0 + ((prob_o_mercado - 0.55) * 0.40))
+                xg_local *= f_over
+                xg_visitante *= f_over
 
     if min(gc_l, gc_v) < 0.80:
         xg_local *= 0.97
