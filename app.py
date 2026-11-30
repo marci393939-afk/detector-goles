@@ -833,6 +833,7 @@ def main() -> None:
             step=0.05,
             value=UMBRAL_XG_MAX_UNDER_25_DEF,
         )
+        st.caption("Referencia: con % Over en 90.0 y GF/GC ~1.60, el xG Total supera 3.00.")
         if st.button("🧹 Limpiar todo", key="btn_limpiar_sidebar"):
             _limpiar_todo()
             st.rerun()
