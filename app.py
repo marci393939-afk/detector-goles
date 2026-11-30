@@ -785,7 +785,9 @@ def _crear_estado_partido(idx: int) -> dict:
 
 def _inicializar_estado() -> None:
     if "lote_individual" not in st.session_state:
-        st.session_state["lote_individual"] = [_crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)]
+        st.session_state["lote_individual"] = [
+            _crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)
+        ]
     if "resumen_lote_individual" not in st.session_state:
         st.session_state["resumen_lote_individual"] = []
 
@@ -794,8 +796,8 @@ def main() -> None:
     _inicializar_estado()
     st.title("⚽ Detector de Goles (+2.5 / -2.5) — 10 Partidos Separados")
     st.caption(
-        "Cada partido tiene su propia captura, datos de los 10 últimos partidos y cuotas 1X2 de Winamax. "
-        "Al terminar de cargarlos, pulsa «Calcular todos los partidos»."
+        "Cada partido tiene su propia captura, vista previa, datos de los últimos partidos y cuotas 1X2 de Winamax. "
+        "Al terminar, pulsa «Calcular todos los partidos»."
     )
 
     with st.sidebar:
@@ -803,7 +805,9 @@ def main() -> None:
         pais_local_txt = st.text_input("País / Liga Local (opcional)", value="")
         pais_visitante_txt = st.text_input("País / Liga Visitante (opcional)", value="")
         if st.button("🧹 Reiniciar los 10 partidos"):
-            st.session_state["lote_individual"] = [_crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)]
+            st.session_state["lote_individual"] = [
+                _crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)
+            ]
             st.session_state["resumen_lote_individual"] = []
             st.rerun()
 
@@ -817,7 +821,7 @@ def main() -> None:
             col_img, col_btn = st.columns([3, 1])
             with col_img:
                 img_subida = st.file_uploader(
-                    f"Captura Partido {idx + 1} (equipos y 10 últimos partidos)",
+                    f"Captura Partido {idx + 1} (arrastra o selecciona archivo; Ctrl+V no pega aquí)",
                     type=["png", "jpg", "jpeg", "webp"],
                     key=f"cap_{idx}",
                 )
@@ -825,6 +829,13 @@ def main() -> None:
                 st.write("")
                 st.write("")
                 leer_ocr = st.button(f"📷 Leer captura {idx + 1}", key=f"btn_ocr_{idx}")
+
+            if img_subida is not None:
+                st.image(
+                    img_subida,
+                    caption=f"Vista previa — Partido {idx + 1} ({img_subida.name})",
+                    use_container_width=True,
+                )
 
             if img_subida is not None and leer_ocr:
                 img_bytes = img_subida.getvalue()
@@ -849,17 +860,33 @@ def main() -> None:
 
             c_eq1, c_eq2 = st.columns(2)
             with c_eq1:
-                partido["local"] = st.text_input("Equipo Local", value=partido["local"], key=f"loc_{idx}")
+                partido["local"] = st.text_input(
+                    "Equipo Local", value=partido["local"], key=f"loc_{idx}"
+                )
             with c_eq2:
-                partido["visitante"] = st.text_input("Equipo Visitante", value=partido["visitante"], key=f"vis_{idx}")
+                partido["visitante"] = st.text_input(
+                    "Equipo Visitante", value=partido["visitante"], key=f"vis_{idx}"
+                )
 
             s1, s2, s3, s4, s5, s6 = st.columns(6)
-            partido["gf_l"] = s1.number_input("GF Local", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gf_l"]), key=f"gfl_{idx}")
-            partido["gc_l"] = s2.number_input("GC Local", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gc_l"]), key=f"gcl_{idx}")
-            partido["gf_v"] = s3.number_input("GF Vis.", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gf_v"]), key=f"gfv_{idx}")
-            partido["gc_v"] = s4.number_input("GC Vis.", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gc_v"]), key=f"gcv_{idx}")
-            partido["over_l"] = s5.number_input("% Over L", min_value=0.0, max_value=100.0, step=1.0, value=float(partido["over_l"]), key=f"ovl_{idx}")
-            partido["over_v"] = s6.number_input("% Over V", min_value=0.0, max_value=100.0, step=1.0, value=float(partido["over_v"]), key=f"ovv_{idx}")
+            partido["gf_l"] = s1.number_input(
+                "GF Local", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gf_l"]), key=f"gfl_{idx}"
+            )
+            partido["gc_l"] = s2.number_input(
+                "GC Local", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gc_l"]), key=f"gcl_{idx}"
+            )
+            partido["gf_v"] = s3.number_input(
+                "GF Vis.", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gf_v"]), key=f"gfv_{idx}"
+            )
+            partido["gc_v"] = s4.number_input(
+                "GC Vis.", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gc_v"]), key=f"gcv_{idx}"
+            )
+            partido["over_l"] = s5.number_input(
+                "% Over L", min_value=0.0, max_value=100.0, step=1.0, value=float(partido["over_l"]), key=f"ovl_{idx}"
+            )
+            partido["over_v"] = s6.number_input(
+                "% Over V", min_value=0.0, max_value=100.0, step=1.0, value=float(partido["over_v"]), key=f"ovv_{idx}"
+            )
 
             q1, qx, q2 = st.columns(3)
             partido["cuota_1"] = q1.text_input("Winamax 1", value=partido["cuota_1"], key=f"c1_{idx}")
