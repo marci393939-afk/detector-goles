@@ -17,8 +17,10 @@ st.set_page_config(
 
 API_BASE_URL = "https://api.goal-api.com/v1"
 
-UMBRAL_XG_MIN_OVER_25_DEF = 2.75
-UMBRAL_XG_MAX_UNDER_25_DEF = 2.25
+UMBRAL_XG_MIN_OVER_25_DEF = 2.65
+UMBRAL_XG_MAX_UNDER_25_DEF = 2.35
+PROB_MIN_SENAL_DEF = 55.0
+EV_MIN_SENAL_DEF = 0.02
 NUM_PARTIDOS_LOTE = 10
 
 FACTOR_PAIS_NORM = {
@@ -637,10 +639,10 @@ def calcular_xg_moderado(
     peso_h2h: float = 0.12,
     factor_localia: float = 0.05,
 ) -> tuple[float, float]:
-    gf_l = min(max(gf_local_10, 0.15), 4.5)
-    gc_l = min(max(gc_local_10, 0.15), 4.5)
-    gf_v = min(max(gf_vis_10, 0.15), 4.5)
-    gc_v = min(max(gc_vis_10, 0.15), 4.5)
+    gf_l = min(max(gf_local_10, 0.15), 3.8)
+    gc_l = min(max(gc_local_10, 0.15), 3.8)
+    gf_v = min(max(gf_vis_10, 0.15), 3.8)
+    gc_v = min(max(gc_vis_10, 0.15), 3.8)
 
     xg_local = ((gf_l + gc_v) / 2.0) * (1.0 + factor_localia)
     xg_visitante = ((gf_v + gc_l) / 2.0) * (1.0 - factor_localia)
@@ -653,16 +655,16 @@ def calcular_xg_moderado(
 
     if pct_over_local is not None and pct_over_vis is not None:
         pct_medio_over = (pct_over_local + pct_over_vis) / 2.0
-        ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 1.10
-        ajuste_tendencia = min(1.50, max(0.68, ajuste_tendencia))
+        ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.90
+        ajuste_tendencia = min(1.42, max(0.75, ajuste_tendencia))
         xg_local *= ajuste_tendencia
         xg_visitante *= ajuste_tendencia
 
-    if min(gc_l, gc_v) < 0.70:
+    if min(gc_l, gc_v) < 0.80:
         xg_local *= 0.97
         xg_visitante *= 0.97
 
-    if cuota_empate and cuota_empate > 1.05 and (1.0 / cuota_empate) >= 0.34:
+    if cuota_empate and cuota_empate > 1.05 and (1.0 / cuota_empate) >= 0.32:
         xg_local *= 0.97
         xg_visitante *= 0.97
 
@@ -698,8 +700,12 @@ def calcular_probabilidades_goles(
     xg_local: float,
     xg_visitante: float,
     cuota_empate: float | None = None,
+    cuota_over: float | None = None,
+    cuota_under: float | None = None,
     umbral_over: float = UMBRAL_XG_MIN_OVER_25_DEF,
     umbral_under: float = UMBRAL_XG_MAX_UNDER_25_DEF,
+    prob_min_senal: float = PROB_MIN_SENAL_DEF,
+    ev_min_senal: float = EV_MIN_SENAL_DEF,
     max_goles: int = 8,
 ) -> dict:
     rho = _rho_ajustado_por_empate(cuota_empate)
@@ -732,10 +738,19 @@ def calcular_probabilidades_goles(
         prob_btts = min(100.0, (prob_btts / total_masa) * 100.0)
 
     xg_total = round(xg_local + xg_visitante, 2)
-    if xg_total >= umbral_over:
-        senal = "SÍ APOSTAR +2.5 (mín. 3 goles)"
-    elif xg_total <= umbral_under:
-        senal = "SÍ APOSTAR -2.5 (máx. 2 goles)"
+    ev_over = ((prob_over_25 / 100.0) * cuota_over) - 1.0 if cuota_over else None
+    ev_under = ((prob_under_25 / 100.0) * cuota_under) - 1.0 if cuota_under else None
+
+    cumple_over_modelo = prob_over_25 >= prob_min_senal or xg_total >= umbral_over
+    cumple_under_modelo = prob_under_25 >= prob_min_senal or xg_total <= umbral_under
+
+    ok_ev_over = (ev_over is None) or (ev_over >= ev_min_senal)
+    ok_ev_under = (ev_under is None) or (ev_under >= ev_min_senal)
+
+    if cumple_over_modelo and ok_ev_over and prob_over_25 >= prob_under_25:
+        senal = "SÍ APOSTAR +2.5"
+    elif cumple_under_modelo and ok_ev_under and prob_under_25 > prob_over_25:
+        senal = "SÍ APOSTAR -2.5"
     else:
         senal = "NO APOSTAR"
 
@@ -748,6 +763,8 @@ def calcular_probabilidades_goles(
         "prob_over_25": round(prob_over_25, 1),
         "prob_under_25": round(prob_under_25, 1),
         "prob_btts": round(prob_btts, 1),
+        "ev_over": ev_over,
+        "ev_under": ev_under,
         "senal": senal,
         "top_marcadores": [
             {"marcador": m, "prob": round(p * 100.0, 1)} for m, p in top_marcadores
@@ -820,18 +837,32 @@ def main() -> None:
         pais_local_txt = st.text_input("País / Liga Local (opcional)", value="")
         pais_visitante_txt = st.text_input("País / Liga Visitante (opcional)", value="")
         umbral_over_input = st.number_input(
-            "Umbral xG mínimo +2.5 (mín. 3 goles)",
-            min_value=2.40,
+            "Umbral xG mínimo +2.5",
+            min_value=2.00,
             max_value=4.50,
             step=0.05,
             value=UMBRAL_XG_MIN_OVER_25_DEF,
         )
         umbral_under_input = st.number_input(
-            "Umbral xG máximo -2.5 (máx. 2 goles)",
+            "Umbral xG máximo -2.5",
             min_value=1.00,
-            max_value=2.60,
+            max_value=3.00,
             step=0.05,
             value=UMBRAL_XG_MAX_UNDER_25_DEF,
+        )
+        prob_min_input = st.number_input(
+            "Probabilidad mínima señal (%)",
+            min_value=50.0,
+            max_value=85.0,
+            step=1.0,
+            value=PROB_MIN_SENAL_DEF,
+        )
+        ev_min_input = st.number_input(
+            "EV mínimo con cuota",
+            min_value=-0.20,
+            max_value=0.50,
+            step=0.01,
+            value=EV_MIN_SENAL_DEF,
         )
         solo_activos = st.checkbox("Mostrar solo SÍ APOSTAR", value=False)
         if st.button("🧹 Limpiar todo", key="btn_limpiar_sidebar"):
@@ -951,12 +982,16 @@ def main() -> None:
                 xg_local=xg_l,
                 xg_visitante=xg_v,
                 cuota_empate=cx,
+                cuota_over=c_ov,
+                cuota_under=c_un,
                 umbral_over=float(umbral_over_input),
                 umbral_under=float(umbral_under_input),
+                prob_min_senal=float(prob_min_input),
+                ev_min_senal=float(ev_min_input),
             )
 
-            ev_ov = f"{(((probs['prob_over_25'] / 100.0) * c_ov) - 1.0):+.3f}" if c_ov else "-"
-            ev_un = f"{(((probs['prob_under_25'] / 100.0) * c_un) - 1.0):+.3f}" if c_un else "-"
+            ev_ov = f"{probs['ev_over']:+.3f}" if probs["ev_over"] is not None else "-"
+            ev_un = f"{probs['ev_under']:+.3f}" if probs["ev_under"] is not None else "-"
 
             resultados.append(
                 {
