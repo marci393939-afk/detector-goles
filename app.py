@@ -19,7 +19,7 @@ API_BASE_URL = "https://api.goal-api.com/v1"
 
 UMBRAL_XG_MIN_OVER_25 = 2.65
 UMBRAL_XG_MAX_UNDER_25 = 2.35
-MAX_XG_TOTAL_REALISTA = 4.20
+MAX_XG_TOTAL_REALISTA = 3.85
 NUM_PARTIDOS_LOTE = 10
 
 FACTOR_PAIS_NORM = {
@@ -185,6 +185,7 @@ PALABRAS_RUIDO = {
     "GLTIMOS",
     "PARTIOOS",
     "COPAN",
+    "CASA",
 }
 
 VALORES_POR_DEFECTO = {
@@ -609,13 +610,13 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
             goles_sueltos.clear()
             for m in parejas:
                 g1, g2 = int(m.group(1)), int(m.group(2))
-                if g1 <= 8 and g2 <= 8:
+                if g1 <= 7 and g2 <= 7:
                     marcadores.append((g1, g2))
             continue
 
         for tok in re.findall(r"\b\d{1,2}\b", l_limpia):
             val = int(tok)
-            if val <= 8:
+            if val <= 7:
                 goles_sueltos.append(val)
                 if len(goles_sueltos) == 2:
                     marcadores.append((goles_sueltos[0], goles_sueltos[1]))
@@ -720,8 +721,8 @@ def _estimar_gf_gc_por_posicion(
 
     total = len(parejas)
     return (
-        round(min(3.5, max(0.2, gf_sum / total)), 2),
-        round(min(3.5, max(0.2, gc_sum / total)), 2),
+        round(min(2.80, max(0.25, gf_sum / total)), 2),
+        round(min(2.80, max(0.25, gc_sum / total)), 2),
     )
 
 
@@ -729,8 +730,8 @@ def _resumen_bloque_equipo(texto_bloque: str, parejas_bloque: list[tuple[int, in
     total = len(parejas_bloque)
     if total == 0:
         return {
-            "gf": 1.35,
-            "gc": 1.25,
+            "gf": 1.30,
+            "gc": 1.20,
             "pct_over": 50.0,
             "pct_under": 50.0,
             "marcadores": [],
@@ -744,8 +745,8 @@ def _resumen_bloque_equipo(texto_bloque: str, parejas_bloque: list[tuple[int, in
     if gf_pos is not None and gc_pos is not None:
         gf_prom, gc_prom = gf_pos, gc_pos
     else:
-        gf_prom = round(min(3.5, max(0.2, sum(a for a, _ in parejas_bloque) / total)), 2)
-        gc_prom = round(min(3.5, max(0.2, sum(b for _, b in parejas_bloque) / total)), 2)
+        gf_prom = round(min(2.80, max(0.25, sum(a for a, _ in parejas_bloque) / total)), 2)
+        gc_prom = round(min(2.80, max(0.25, sum(b for _, b in parejas_bloque) / total)), 2)
 
     return {
         "gf": gf_prom,
@@ -793,12 +794,16 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
 
 def _es_nombre_equipo_valido(nombre: str) -> bool:
     limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.]", "", nombre).strip()
-    if len(limpio) < 3 or len(limpio) > 32:
+    if len(limpio) < 3 or len(limpio) > 30:
         return False
     palabras = limpio.split()
     if not palabras or len(palabras) > 4:
         return False
+    if len(palabras) == 1 and len(palabras[0]) <= 2:
+        return False
     if all(len(p) <= 2 for p in palabras):
+        return False
+    if normalizar_texto(limpio) in {"casa", "fuera", "local", "visitante"}:
         return False
     if sum(c.isalpha() for c in limpio) < 3:
         return False
@@ -819,7 +824,7 @@ def _es_token_basura_ocr(token: str) -> bool:
 def limpiar_lineas_ocr(texto_ocr: str) -> list[str]:
     lineas_limpias = []
     for linea in texto_ocr.splitlines():
-        limpia = re.sub(r"[«»©®™|{}~<>\\]", " ", linea).strip()
+        limpia = re.sub(r"[«»©®™°|{}~<>\\]", " ", linea).strip()
         if not limpia or _linea_es_fecha_o_hora(limpia):
             continue
 
@@ -905,7 +910,7 @@ def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
         return equipos[0], equipos[1]
 
     if titulo_eq:
-        return titulo_eq.title(), "Visitante"
+        return "Local", titulo_eq.title()
 
     return "", ""
 
@@ -959,8 +964,8 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
     else:
         res_l = _resumen_bloque_equipo(texto_ocr, parejas_total[:10])
         res_v = {
-            "gf": max(0.40, round(res_l["gc"] * 0.92 + 0.08, 2)),
-            "gc": max(0.40, round(res_l["gf"] * 0.92 + 0.08, 2)),
+            "gf": max(0.40, round(res_l["gc"] * 0.90 + 0.05, 2)),
+            "gc": max(0.40, round(res_l["gf"] * 0.90 + 0.05, 2)),
             "pct_over": res_l["pct_over"],
             "pct_under": res_l["pct_under"],
             "marcadores": [],
@@ -1009,13 +1014,15 @@ def calcular_xg_moderado(
     pct_over_vis: float | None = None,
     cuota_local: float | None = None,
     cuota_vis: float | None = None,
+    cuota_over_25: float | None = None,
+    cuota_under_25: float | None = None,
     peso_h2h: float = 0.12,
     factor_localia: float = 0.05,
 ) -> tuple[float, float]:
-    gf_l = min(max(gf_local_10, 0.25), 2.80)
-    gc_l = min(max(gc_local_10, 0.25), 2.80)
-    gf_v = min(max(gf_vis_10, 0.25), 2.80)
-    gc_v = min(max(gc_vis_10, 0.25), 2.80)
+    gf_l = min(max(gf_local_10, 0.25), 2.50)
+    gc_l = min(max(gc_local_10, 0.25), 2.50)
+    gf_v = min(max(gf_vis_10, 0.25), 2.50)
+    gc_v = min(max(gc_vis_10, 0.25), 2.50)
 
     xg_local = ((gf_l + gc_v) / 2.0) * (1.0 + factor_localia)
     xg_visitante = ((gf_v + gc_l) / 2.0) * (1.0 - factor_localia)
@@ -1028,8 +1035,8 @@ def calcular_xg_moderado(
 
     if pct_over_local is not None and pct_over_vis is not None:
         pct_medio_over = (pct_over_local + pct_over_vis) / 2.0
-        ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.45
-        ajuste_tendencia = min(1.18, max(0.84, ajuste_tendencia))
+        ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.35
+        ajuste_tendencia = min(1.14, max(0.86, ajuste_tendencia))
         xg_local *= ajuste_tendencia
         xg_visitante *= ajuste_tendencia
 
@@ -1038,10 +1045,19 @@ def calcular_xg_moderado(
         imp_v = 1.0 / cuota_vis
         if (imp_l + imp_v) > 0:
             ratio_1x2 = imp_l / (imp_l + imp_v)
-            sesgo = 1.0 + ((ratio_1x2 - 0.50) * 0.20)
-            sesgo = min(1.10, max(0.90, sesgo))
+            sesgo = 1.0 + ((ratio_1x2 - 0.50) * 0.28)
+            sesgo = min(1.14, max(0.86, sesgo))
             xg_local *= sesgo
             xg_visitante *= (2.0 - sesgo)
+
+    if cuota_over_25 and cuota_under_25 and cuota_over_25 > 1.05 and cuota_under_25 > 1.05:
+        imp_o = 1.0 / cuota_over_25
+        imp_u = 1.0 / cuota_under_25
+        if (imp_o + imp_u) > 0:
+            prob_o_mercado = imp_o / (imp_o + imp_u)
+            if prob_o_mercado < 0.50 and (xg_local + xg_visitante) > 2.65:
+                xg_local *= 0.92
+                xg_visitante *= 0.92
 
     if min(gc_l, gc_v) < 0.80:
         xg_local *= 0.97
@@ -1052,7 +1068,7 @@ def calcular_xg_moderado(
         xg_visitante *= 0.97
 
     if goles_h2h_prom is not None and goles_h2h_prom > 0:
-        h2h_mod = min(max(goles_h2h_prom, 0.5), 4.5)
+        h2h_mod = min(max(goles_h2h_prom, 0.5), 4.0)
         total_base = xg_local + xg_visitante
         total_ajustado = ((1.0 - peso_h2h) * total_base) + (peso_h2h * h2h_mod)
         if total_base > 0:
@@ -1466,10 +1482,10 @@ def procesar_lote_10_partidos(
         datos_ocr = {
             "local": f"Local {idx}",
             "visitante": f"Visitante {idx}",
-            "gf_local": 1.40,
-            "gc_local": 1.25,
+            "gf_local": 1.35,
+            "gc_local": 1.20,
             "gf_vis": 1.30,
-            "gc_vis": 1.25,
+            "gc_vis": 1.20,
             "pct_over_local": 50.0,
             "pct_under_local": 50.0,
             "pct_over_vis": 50.0,
@@ -1499,6 +1515,8 @@ def procesar_lote_10_partidos(
             pct_over_vis=datos_ocr["pct_over_vis"],
             cuota_local=cuota_1,
             cuota_vis=cuota_2,
+            cuota_over_25=cuota_o25,
+            cuota_under_25=cuota_u25,
         )
 
         evaluacion = evaluar_entrada_25(
@@ -2059,6 +2077,8 @@ with tab_simple:
         cuota_empate=cuota_empate,
         pct_over_local=pct_over_local_10,
         pct_over_vis=pct_over_vis_10,
+        cuota_over_25=cuota_over_25,
+        cuota_under_25=cuota_under_25,
     )
 
     resultado_actual = evaluar_entrada_25(
