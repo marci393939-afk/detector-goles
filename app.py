@@ -874,10 +874,6 @@ def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
 
 
 def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
-    """
-    Extrae de una única captura de partido (que incluye los 10 últimos partidos de ambos equipos)
-    los nombres sugeridos y los promedios/tendencias de goles.
-    """
     res = extraer_resultados_captura(texto_ocr, texto_franja)
     local_sug, vis_sug = sugerir_equipos_candidatos(texto_ocr)
     parejas = res.get("parejas", [])
@@ -885,7 +881,6 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
     if parejas:
         gf_l = round(sum(g1 for g1, _ in parejas) / len(parejas), 2)
         gc_l = round(sum(g2 for _, g2 in parejas) / len(parejas), 2)
-        # Si hay al menos 20 marcadores (10 partidos de cada equipo), la segunda mitad corresponde al 2.º equipo
         if len(parejas) >= 12:
             mitad = len(parejas) // 2
             p_eq1 = parejas[:mitad]
@@ -973,7 +968,6 @@ def calcular_xg_moderado(
         xg_local *= ajuste_tendencia
         xg_visitante *= ajuste_tendencia
 
-    # Ajuste suave con cuotas 1X2 de Winamax cuando estén disponibles
     if cuota_local and cuota_vis and cuota_local > 1.05 and cuota_vis > 1.05:
         imp_l = 1.0 / cuota_local
         imp_v = 1.0 / cuota_vis
@@ -1434,7 +1428,6 @@ def procesar_lote_10_partidos(
             cuota_vis=cuota_2,
         )
 
-        # Si el usuario no mete cuotas +2.5/-2.5 en el lote pero sí mete 1X2, evaluamos con cuotas de referencia si procede
         evaluacion = evaluar_entrada_25(
             xg_local=xg_l,
             xg_visitante=xg_v,
@@ -1454,7 +1447,6 @@ def procesar_lote_10_partidos(
             cuota_empate=cuota_x,
         )
 
-        # Pronóstico directo de goles según umbral (mínimo 3 goles => +2.5, máximo 2 goles => -2.5)
         xg_total = evaluacion["xg_total"]
         if xg_total >= UMBRAL_XG_MIN_OVER_25:
             pronostico_goles = "+2.5 goles (mín. 3 goles)"
@@ -1762,10 +1754,13 @@ with tab_lote:
 
         for item in res_lote:
             ev = item["evaluacion"]
+            if ev["decision"] == "APOSTAR":
+                etiqueta_dec = f"✅ APOSTAR {ev['mercado']} @ {ev['cuota']:.2f}"
+            else:
+                etiqueta_dec = "⛔ NO APOSTAR"
             cabecera = (
                 f"Partido {item['n']}: {item['partido']} — "
-                f"{'✅ APOSTAR ' + ev['mercado'] + f' @ {ev[\"cuota\"]:.2f}' if ev['decision'] == 'APOSTAR' else '⛔ NO APOSTAR'} "
-                f"(xG {item['xg_total']:.2f})"
+                f"{etiqueta_dec} (xG {item['xg_total']:.2f})"
             )
             with st.expander(cabecera, expanded=False):
                 m1, m2, m3, m4 = st.columns(4)
@@ -1774,7 +1769,9 @@ with tab_lote:
                 m3.metric("-2.5 goles", f"{ev['p_under_25']:.1f}%")
                 m4.metric("Empate (X)", f"{ev['p_empate']:.1f}%")
 
-                st.caption(f"Lectura de goles: **{item['pronostico_goles']}** · Cuotas 1X2: `{item['cuotas_1x2']}`")
+                st.caption(
+                    f"Lectura de goles: **{item['pronostico_goles']}** · Cuotas 1X2: `{item['cuotas_1x2']}`"
+                )
                 renderizar_bloque_top_3(item["top_3"])
 
                 if item["datos_ocr"]["total_marcadores"] > 0:
