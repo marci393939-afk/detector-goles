@@ -634,8 +634,6 @@ def calcular_xg_moderado(
     cuota_empate: float | None = None,
     pct_over_local: float | None = None,
     pct_over_vis: float | None = None,
-    cuota_local: float | None = None,
-    cuota_vis: float | None = None,
     peso_h2h: float = 0.12,
     factor_localia: float = 0.05,
 ) -> tuple[float, float]:
@@ -659,16 +657,6 @@ def calcular_xg_moderado(
         ajuste_tendencia = min(1.42, max(0.75, ajuste_tendencia))
         xg_local *= ajuste_tendencia
         xg_visitante *= ajuste_tendencia
-
-    if cuota_local and cuota_vis and cuota_local > 1.05 and cuota_vis > 1.05:
-        imp_l = 1.0 / cuota_local
-        imp_v = 1.0 / cuota_vis
-        if (imp_l + imp_v) > 0:
-            ratio_1x2 = imp_l / (imp_l + imp_v)
-            sesgo = 1.0 + ((ratio_1x2 - 0.50) * 0.22)
-            sesgo = min(1.12, max(0.88, sesgo))
-            xg_local *= sesgo
-            xg_visitante *= (2.0 - sesgo)
 
     if min(gc_l, gc_v) < 0.80:
         xg_local *= 0.97
@@ -776,9 +764,9 @@ def _crear_estado_partido(idx: int) -> dict:
         "gc_v": 1.25,
         "over_l": 50.0,
         "over_v": 50.0,
-        "cuota_1": "",
+        "cuota_over_25": "",
         "cuota_x": "",
-        "cuota_2": "",
+        "cuota_under_25": "",
         "marcadores_txt": "",
     }
 
@@ -797,9 +785,9 @@ def _limpiar_todo() -> None:
         st.session_state[f"gcv_{idx}"] = 1.25
         st.session_state[f"ovl_{idx}"] = 50.0
         st.session_state[f"ovv_{idx}"] = 50.0
-        st.session_state[f"c1_{idx}"] = ""
+        st.session_state[f"cov25_{idx}"] = ""
         st.session_state[f"cx_{idx}"] = ""
-        st.session_state[f"c2_{idx}"] = ""
+        st.session_state[f"cun25_{idx}"] = ""
 
 
 def _inicializar_estado() -> None:
@@ -818,7 +806,7 @@ def main() -> None:
     col_top_1, col_top_2 = st.columns([4, 1])
     with col_top_1:
         st.caption(
-            "Cada partido tiene su propia captura, vista previa compacta, datos de los últimos partidos y cuotas 1X2 de Winamax."
+            "Cada partido tiene su propia captura, vista previa compacta, datos de los últimos partidos y cuotas + 2,5 / X / - 2,5."
         )
     with col_top_2:
         if st.button("🧹 Limpiar todo", key="btn_limpiar_arriba", use_container_width=True):
@@ -918,18 +906,18 @@ def main() -> None:
                 "% Over V", min_value=0.0, max_value=100.0, step=1.0, value=float(partido["over_v"]), key=f"ovv_{idx}"
             )
 
-            q1, qx, q2 = st.columns(3)
-            partido["cuota_1"] = q1.text_input("Winamax 1", value=partido["cuota_1"], key=f"c1_{idx}")
-            partido["cuota_x"] = qx.text_input("Winamax X", value=partido["cuota_x"], key=f"cx_{idx}")
-            partido["cuota_2"] = q2.text_input("Winamax 2", value=partido["cuota_2"], key=f"c2_{idx}")
+            q_ov, q_x, q_un = st.columns(3)
+            partido["cuota_over_25"] = q_ov.text_input("+ 2,5", value=partido["cuota_over_25"], key=f"cov25_{idx}")
+            partido["cuota_x"] = q_x.text_input("Winamax X", value=partido["cuota_x"], key=f"cx_{idx}")
+            partido["cuota_under_25"] = q_un.text_input("- 2,5", value=partido["cuota_under_25"], key=f"cun25_{idx}")
 
     st.divider()
     if st.button("🚀 Calcular todos los partidos", type="primary"):
         resultados = []
         for idx, partido in enumerate(st.session_state["lote_individual"]):
-            c1 = parsear_cuota(partido["cuota_1"])
+            c_ov = parsear_cuota(partido["cuota_over_25"])
             cx = parsear_cuota(partido["cuota_x"])
-            c2 = parsear_cuota(partido["cuota_2"])
+            c_un = parsear_cuota(partido["cuota_under_25"])
 
             xg_l, xg_v = calcular_xg_moderado(
                 gf_local_10=float(partido["gf_l"]),
@@ -941,8 +929,6 @@ def main() -> None:
                 cuota_empate=cx,
                 pct_over_local=float(partido["over_l"]),
                 pct_over_vis=float(partido["over_v"]),
-                cuota_local=c1,
-                cuota_vis=c2,
             )
             probs = calcular_probabilidades_goles(
                 xg_local=xg_l,
@@ -950,15 +936,19 @@ def main() -> None:
                 cuota_empate=cx,
             )
 
+            ev_ov = f"{(((probs['prob_over_25'] / 100.0) * c_ov) - 1.0):+.3f}" if c_ov else "-"
+            ev_un = f"{(((probs['prob_under_25'] / 100.0) * c_un) - 1.0):+.3f}" if c_un else "-"
+
             resultados.append(
                 {
                     "Partido": f"Partido {idx + 1}",
                     "Cruce": f"{partido['local'].strip() or 'Local'} vs {partido['visitante'].strip() or 'Visitante'}",
-                    "1X2 Winamax": f"{c1 or '-'} / {cx or '-'} / {c2 or '-'}",
+                    "+2.5 / X / -2.5": f"{c_ov or '-'} / {cx or '-'} / {c_un or '-'}",
                     "xG (L / V)": f"{xg_l:.2f} / {xg_v:.2f}",
                     "xG Total": probs["xg_total"],
                     "Prob +2.5": f"{probs['prob_over_25']:.1f}%",
                     "Prob -2.5": f"{probs['prob_under_25']:.1f}%",
+                    "EV +2.5 / -2.5": f"{ev_ov} / {ev_un}",
                     "Señal": probs["senal"],
                     "Top Marcadores": ", ".join(
                         f"{m['marcador']} ({m['prob']}%)" for m in probs["top_marcadores"][:3]
