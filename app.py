@@ -197,60 +197,11 @@ def normalizar_texto(texto: str) -> str:
     return re.sub(r"\s+", " ", sin_tildes).strip().lower()
 
 
-def formatear_pais_detectado(pais_api: str | None) -> str:
-    if not pais_api or not pais_api.strip():
-        return ""
-    limpio = pais_api.strip()
-    clave = normalizar_texto(limpio)
-    return TRADUCCION_PAIS_API.get(clave, limpio)
-
-
 def obtener_factor_pais(pais: str) -> float:
     clave = normalizar_texto(pais or "")
     if not clave:
         return 1.0
     return FACTOR_PAIS_NORM.get(clave, 1.0)
-
-
-def preparar_nombre_busqueda(nombre: str) -> str:
-    clave = normalizar_texto(nombre)
-    if clave in ALIAS_EQUIPOS:
-        return ALIAS_EQUIPOS[clave]
-    limpio = re.sub(r"^(?:csd|cd|fc|cf|ud|rcd|ca|ac|as|sc|ss|us|u\.?)\s+", "", clave)
-    limpio = re.sub(r"\s+(?:fc|cf|sad|united|unido)$", "", limpio).strip()
-    if limpio in ALIAS_EQUIPOS:
-        return ALIAS_EQUIPOS[limpio]
-    return limpio or nombre.strip()
-
-
-def obtener_api_key(key_manual: str) -> str:
-    if key_manual and key_manual.strip():
-        return key_manual.strip()
-    try:
-        for nombre_clave in ("GOAL_KEY", "API_FOOTBALL_KEY"):
-            val = str(st.secrets.get(nombre_clave, "") or "").strip()
-            if val:
-                return val
-    except Exception:
-        pass
-    return ""
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def api_get(endpoint: str, params_items: tuple[tuple[str, str], ...], api_key: str) -> dict:
-    ruta = endpoint.lstrip("/")
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Accept": "application/json",
-    }
-    resp = requests.get(
-        f"{API_BASE_URL}/{ruta}",
-        headers=headers,
-        params=dict(params_items),
-        timeout=15,
-    )
-    resp.raise_for_status()
-    return resp.json()
 
 
 def preparar_imagen_ocr(imagen: Image.Image) -> Image.Image:
@@ -615,7 +566,6 @@ def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
 
 
 def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
-    """Extrae datos de una captura que contiene los equipos y sus últimos 10 partidos."""
     res = extraer_resultados_captura(texto_ocr, texto_franja)
     local_sug, vis_sug = sugerir_equipos_candidatos(texto_ocr)
     parejas = res.get("parejas", [])
@@ -815,127 +765,125 @@ def calcular_probabilidades_goles(
     }
 
 
-def _crear_partidos_vacios(cantidad: int = NUM_PARTIDOS_LOTE) -> list[dict]:
-    return [
-        {
-            "Partido": f"Partido {i + 1}",
-            "Captura": "",
-            "Local": "",
-            "Visitante": "",
-            "GF_L": 1.40,
-            "GC_L": 1.25,
-            "GF_V": 1.30,
-            "GC_V": 1.25,
-            "Over_L_%": 50.0,
-            "Over_V_%": 50.0,
-            "Cuota_1": "",
-            "Cuota_X": "",
-            "Cuota_2": "",
-            "Marcadores_OCR": "",
-        }
-        for i in range(cantidad)
-    ]
+def _crear_estado_partido(idx: int) -> dict:
+    return {
+        "nombre": f"Partido {idx + 1}",
+        "local": "",
+        "visitante": "",
+        "gf_l": 1.40,
+        "gc_l": 1.25,
+        "gf_v": 1.30,
+        "gc_v": 1.25,
+        "over_l": 50.0,
+        "over_v": 50.0,
+        "cuota_1": "",
+        "cuota_x": "",
+        "cuota_2": "",
+        "marcadores_txt": "",
+    }
 
 
 def _inicializar_estado() -> None:
-    if "partidos_10" not in st.session_state:
-        st.session_state["partidos_10"] = _crear_partidos_vacios(NUM_PARTIDOS_LOTE)
-    if "resultados_10_calculados" not in st.session_state:
-        st.session_state["resultados_10_calculados"] = []
+    if "lote_individual" not in st.session_state:
+        st.session_state["lote_individual"] = [_crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)]
+    if "resumen_lote_individual" not in st.session_state:
+        st.session_state["resumen_lote_individual"] = []
 
 
 def main() -> None:
     _inicializar_estado()
-    st.title("⚽ Detector de Goles (+2.5 / -2.5) — Lote de 10 Partidos")
+    st.title("⚽ Detector de Goles (+2.5 / -2.5) — 10 Partidos Separados")
     st.caption(
-        "Sube hasta 10 capturas (1 por partido con los últimos 10 partidos de cada equipo), "
-        "rellena las cuotas 1X2 de Winamax y pulsa el botón para calcular todos los partidos."
+        "Cada partido tiene su propia captura, datos de los 10 últimos partidos y cuotas 1X2 de Winamax. "
+        "Al terminar de cargarlos, pulsa «Calcular todos los partidos»."
     )
 
     with st.sidebar:
-        st.header("Ajustes Generales")
+        st.header("Ajustes")
         pais_local_txt = st.text_input("País / Liga Local (opcional)", value="")
         pais_visitante_txt = st.text_input("País / Liga Visitante (opcional)", value="")
-        if st.button("🧹 Limpiar los 10 partidos"):
-            st.session_state["partidos_10"] = _crear_partidos_vacios(NUM_PARTIDOS_LOTE)
-            st.session_state["resultados_10_calculados"] = []
+        if st.button("🧹 Reiniciar los 10 partidos"):
+            st.session_state["lote_individual"] = [_crear_estado_partido(i) for i in range(NUM_PARTIDOS_LOTE)]
+            st.session_state["resumen_lote_individual"] = []
             st.rerun()
 
-    st.subheader("1. Subir las 10 capturas (una por partido)")
-    capturas = st.file_uploader(
-        "Selecciona hasta 10 capturas de pantalla",
-        type=["png", "jpg", "jpeg", "webp"],
-        accept_multiple_files=True,
-        key="uploader_10_capturas",
-    )
+    for idx in range(NUM_PARTIDOS_LOTE):
+        partido = st.session_state["lote_individual"][idx]
+        titulo = f"Partido {idx + 1}"
+        if partido["local"] or partido["visitante"]:
+            titulo += f": {partido['local'] or 'Local'} vs {partido['visitante'] or 'Visitante'}"
 
-    if capturas:
-        if len(capturas) > NUM_PARTIDOS_LOTE:
-            st.warning(f"Has subido {len(capturas)} capturas; se procesarán las primeras {NUM_PARTIDOS_LOTE}.")
-        if st.button("📷 Leer las capturas con OCR"):
-            partidos_actualizados = list(st.session_state["partidos_10"])
-            for idx, archivo in enumerate(capturas[:NUM_PARTIDOS_LOTE]):
-                img_bytes = archivo.getvalue()
+        with st.expander(titulo, expanded=(idx == 0)):
+            col_img, col_btn = st.columns([3, 1])
+            with col_img:
+                img_subida = st.file_uploader(
+                    f"Captura Partido {idx + 1} (equipos y 10 últimos partidos)",
+                    type=["png", "jpg", "jpeg", "webp"],
+                    key=f"cap_{idx}",
+                )
+            with col_btn:
+                st.write("")
+                st.write("")
+                leer_ocr = st.button(f"📷 Leer captura {idx + 1}", key=f"btn_ocr_{idx}")
+
+            if img_subida is not None and leer_ocr:
+                img_bytes = img_subida.getvalue()
                 texto_ocr = ejecutar_ocr_bytes(img_bytes)
                 texto_franja = ejecutar_ocr_franja_marcadores(img_bytes)
                 datos = extraer_datos_captura_lote(texto_ocr, texto_franja)
-
-                fila = partidos_actualizados[idx]
-                fila["Captura"] = archivo.name
                 if datos["local"]:
-                    fila["Local"] = datos["local"]
+                    partido["local"] = datos["local"]
                 if datos["visitante"]:
-                    fila["Visitante"] = datos["visitante"]
-                fila["GF_L"] = datos["gf_local"]
-                fila["GC_L"] = datos["gc_local"]
-                fila["GF_V"] = datos["gf_vis"]
-                fila["GC_V"] = datos["gc_vis"]
-                fila["Over_L_%"] = datos["pct_over_local"]
-                fila["Over_V_%"] = datos["pct_over_vis"]
-                fila["Marcadores_OCR"] = ", ".join(datos["marcadores"][:10])
+                    partido["visitante"] = datos["visitante"]
+                partido["gf_l"] = datos["gf_local"]
+                partido["gc_l"] = datos["gc_local"]
+                partido["gf_v"] = datos["gf_vis"]
+                partido["gc_v"] = datos["gc_vis"]
+                partido["over_l"] = datos["pct_over_local"]
+                partido["over_v"] = datos["pct_over_vis"]
+                partido["marcadores_txt"] = ", ".join(datos["marcadores"][:10])
+                st.rerun()
 
-            st.session_state["partidos_10"] = partidos_actualizados
-            st.success(f"Se procesaron {min(len(capturas), NUM_PARTIDOS_LOTE)} capturas en los partidos.")
-            st.rerun()
+            if partido["marcadores_txt"]:
+                st.caption(f"Marcadores detectados: {partido['marcadores_txt']}")
 
-    st.subheader("2. Datos de los 10 partidos y cuotas Winamax 1X2")
-    df_editado = st.data_editor(
-        st.session_state["partidos_10"],
-        num_rows="fixed",
-        use_container_width=True,
-        key="editor_10_partidos_winamax",
-    )
+            c_eq1, c_eq2 = st.columns(2)
+            with c_eq1:
+                partido["local"] = st.text_input("Equipo Local", value=partido["local"], key=f"loc_{idx}")
+            with c_eq2:
+                partido["visitante"] = st.text_input("Equipo Visitante", value=partido["visitante"], key=f"vis_{idx}")
 
-    st.subheader("3. Calcular todos los partidos")
+            s1, s2, s3, s4, s5, s6 = st.columns(6)
+            partido["gf_l"] = s1.number_input("GF Local", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gf_l"]), key=f"gfl_{idx}")
+            partido["gc_l"] = s2.number_input("GC Local", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gc_l"]), key=f"gcl_{idx}")
+            partido["gf_v"] = s3.number_input("GF Vis.", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gf_v"]), key=f"gfv_{idx}")
+            partido["gc_v"] = s4.number_input("GC Vis.", min_value=0.0, max_value=8.0, step=0.05, value=float(partido["gc_v"]), key=f"gcv_{idx}")
+            partido["over_l"] = s5.number_input("% Over L", min_value=0.0, max_value=100.0, step=1.0, value=float(partido["over_l"]), key=f"ovl_{idx}")
+            partido["over_v"] = s6.number_input("% Over V", min_value=0.0, max_value=100.0, step=1.0, value=float(partido["over_v"]), key=f"ovv_{idx}")
+
+            q1, qx, q2 = st.columns(3)
+            partido["cuota_1"] = q1.text_input("Winamax 1", value=partido["cuota_1"], key=f"c1_{idx}")
+            partido["cuota_x"] = qx.text_input("Winamax X", value=partido["cuota_x"], key=f"cx_{idx}")
+            partido["cuota_2"] = q2.text_input("Winamax 2", value=partido["cuota_2"], key=f"c2_{idx}")
+
+    st.divider()
     if st.button("🚀 Calcular todos los partidos", type="primary"):
-        st.session_state["partidos_10"] = df_editado
-        calculos = []
-
-        for fila in df_editado:
-            loc = str(fila.get("Local") or "").strip()
-            vis = str(fila.get("Visitante") or "").strip()
-
-            c1 = parsear_cuota(str(fila.get("Cuota_1") or ""))
-            cx = parsear_cuota(str(fila.get("Cuota_X") or ""))
-            c2 = parsear_cuota(str(fila.get("Cuota_2") or ""))
-
-            gf_l = float(fila.get("GF_L") or 1.40)
-            gc_l = float(fila.get("GC_L") or 1.25)
-            gf_v = float(fila.get("GF_V") or 1.30)
-            gc_v = float(fila.get("GC_V") or 1.25)
-            ov_l = float(fila.get("Over_L_%") or 50.0)
-            ov_v = float(fila.get("Over_V_%") or 50.0)
+        resultados = []
+        for idx, partido in enumerate(st.session_state["lote_individual"]):
+            c1 = parsear_cuota(partido["cuota_1"])
+            cx = parsear_cuota(partido["cuota_x"])
+            c2 = parsear_cuota(partido["cuota_2"])
 
             xg_l, xg_v = calcular_xg_moderado(
-                gf_local_10=gf_l,
-                gc_local_10=gc_l,
-                gf_vis_10=gf_v,
-                gc_vis_10=gc_v,
+                gf_local_10=float(partido["gf_l"]),
+                gc_local_10=float(partido["gc_l"]),
+                gf_vis_10=float(partido["gf_v"]),
+                gc_vis_10=float(partido["gc_v"]),
                 pais_local=pais_local_txt,
                 pais_visitante=pais_visitante_txt,
                 cuota_empate=cx,
-                pct_over_local=ov_l,
-                pct_over_vis=ov_v,
+                pct_over_local=float(partido["over_l"]),
+                pct_over_vis=float(partido["over_v"]),
                 cuota_local=c1,
                 cuota_vis=c2,
             )
@@ -945,11 +893,10 @@ def main() -> None:
                 cuota_empate=cx,
             )
 
-            calculos.append(
+            resultados.append(
                 {
-                    "Partido": fila.get("Partido"),
-                    "Captura": fila.get("Captura") or "-",
-                    "Cruce": f"{loc or 'Local'} vs {vis or 'Visitante'}",
+                    "Partido": f"Partido {idx + 1}",
+                    "Cruce": f"{partido['local'].strip() or 'Local'} vs {partido['visitante'].strip() or 'Visitante'}",
                     "1X2 Winamax": f"{c1 or '-'} / {cx or '-'} / {c2 or '-'}",
                     "xG (L / V)": f"{xg_l:.2f} / {xg_v:.2f}",
                     "xG Total": probs["xg_total"],
@@ -962,11 +909,12 @@ def main() -> None:
                 }
             )
 
-        st.session_state["resultados_10_calculados"] = calculos
+        st.session_state["resumen_lote_individual"] = resultados
 
-    if st.session_state["resultados_10_calculados"]:
+    if st.session_state["resumen_lote_individual"]:
+        st.subheader("Resultados de los 10 partidos")
         st.dataframe(
-            st.session_state["resultados_10_calculados"],
+            st.session_state["resumen_lote_individual"],
             use_container_width=True,
             hide_index=True,
         )
