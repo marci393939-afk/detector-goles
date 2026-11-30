@@ -17,8 +17,8 @@ st.set_page_config(
 
 API_BASE_URL = "https://api.goal-api.com/v1"
 
-UMBRAL_XG_MIN_OVER_25 = 2.65
-UMBRAL_XG_MAX_UNDER_25 = 2.35
+UMBRAL_XG_MIN_OVER_25 = 3.00
+UMBRAL_XG_MAX_UNDER_25 = 2.00
 NUM_PARTIDOS_LOTE = 10
 
 FACTOR_PAIS_NORM = {
@@ -742,12 +742,12 @@ def calcular_probabilidades_goles(
         prob_btts = min(100.0, (prob_btts / total_masa) * 100.0)
 
     xg_total = round(xg_local + xg_visitante, 2)
-    if xg_total >= UMBRAL_XG_MIN_OVER_25:
-        senal = "OVER +2.5"
-    elif xg_total <= UMBRAL_XG_MAX_UNDER_25:
-        senal = "UNDER -2.5"
+    if xg_total >= UMBRAL_XG_MIN_OVER_25 and xg_total >= 3.0:
+        senal = "SÍ APOSTAR +2.5 (mín. 3 goles)"
+    elif xg_total <= UMBRAL_XG_MAX_UNDER_25 and xg_total <= 2.5:
+        senal = "SÍ APOSTAR -2.5 (máx. 2 goles)"
     else:
-        senal = "NEUTRO / SIN SEÑAL"
+        senal = "NO APOSTAR"
 
     top_marcadores = sorted(
         marcadores_prob.items(), key=lambda item: item[1], reverse=True
