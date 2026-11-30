@@ -14,10 +14,10 @@ st.set_page_config(
     layout="wide",
 )
 
-UMBRAL_XG_MIN_OVER_25_DEF = 2.60
-UMBRAL_XG_MAX_UNDER_25_DEF = 2.40
-PROB_MIN_SENAL_DEF = 52.0
-EV_MIN_SENAL_DEF = 0.02
+UMBRAL_XG_MIN_OVER_25_DEF = 2.65
+UMBRAL_XG_MAX_UNDER_25_DEF = 2.55
+PROB_MIN_SENAL_DEF = 50.0
+EV_MIN_SENAL_DEF = 0.0
 NUM_PARTIDOS_LOTE = 10
 
 FACTOR_PAIS_NORM = {
@@ -650,23 +650,15 @@ def calcular_probabilidades_goles(
     ev_over = ((prob_over_25 / 100.0) * cuota_over) - 1.0 if cuota_over else None
     ev_under = ((prob_under_25 / 100.0) * cuota_under) - 1.0 if cuota_under else None
 
-    cumple_over_simetrico = (
-        prob_over_25 >= prob_min_senal
-        and xg_total >= umbral_over
-        and prob_over_25 >= prob_under_25
-    )
-    cumple_under_simetrico = (
-        prob_under_25 >= prob_min_senal
-        and xg_total <= umbral_under
-        and prob_under_25 > prob_over_25
-    )
+    apoya_over = (prob_over_25 >= prob_min_senal) or (xg_total >= umbral_over)
+    apoya_under = (prob_under_25 >= prob_min_senal) or (xg_total <= umbral_under)
 
     ok_ev_over = (ev_over is None) or (ev_over >= ev_min_senal)
     ok_ev_under = (ev_under is None) or (ev_under >= ev_min_senal)
 
-    if cumple_over_simetrico and ok_ev_over:
+    if apoya_over and ok_ev_over and prob_over_25 >= prob_under_25:
         senal = "SÍ APOSTAR +2.5"
-    elif cumple_under_simetrico and ok_ev_under:
+    elif apoya_under and ok_ev_under and prob_under_25 > prob_over_25:
         senal = "SÍ APOSTAR -2.5"
     else:
         senal = "NO APOSTAR"
