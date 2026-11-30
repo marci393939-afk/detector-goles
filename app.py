@@ -15,9 +15,10 @@ st.set_page_config(
 )
 
 UMBRAL_XG_MIN_OVER_25_DEF = 2.65
-UMBRAL_XG_MAX_UNDER_25_DEF = 2.55
-PROB_MIN_SENAL_DEF = 50.0
-EV_MIN_SENAL_DEF = 0.0
+UMBRAL_XG_MAX_UNDER_25_DEF = 2.35
+PROB_MIN_SENAL_DEF = 53.0
+EV_MIN_SENAL_DEF = 0.02
+CUOTA_MAX_SENAL_DEF = 2.70
 NUM_PARTIDOS_LOTE = 10
 
 FACTOR_PAIS_NORM = {
@@ -615,6 +616,7 @@ def calcular_probabilidades_goles(
     umbral_under: float = UMBRAL_XG_MAX_UNDER_25_DEF,
     prob_min_senal: float = PROB_MIN_SENAL_DEF,
     ev_min_senal: float = EV_MIN_SENAL_DEF,
+    cuota_max_senal: float = CUOTA_MAX_SENAL_DEF,
     max_goles: int = 8,
 ) -> dict:
     rho = _rho_ajustado_por_empate(cuota_empate)
@@ -650,15 +652,26 @@ def calcular_probabilidades_goles(
     ev_over = ((prob_over_25 / 100.0) * cuota_over) - 1.0 if cuota_over else None
     ev_under = ((prob_under_25 / 100.0) * cuota_under) - 1.0 if cuota_under else None
 
-    apoya_over = (prob_over_25 >= prob_min_senal) or (xg_total >= umbral_over)
-    apoya_under = (prob_under_25 >= prob_min_senal) or (xg_total <= umbral_under)
+    alineacion_over = (
+        prob_over_25 >= prob_min_senal
+        and xg_total >= umbral_over
+        and prob_over_25 > prob_under_25
+    )
+    alineacion_under = (
+        prob_under_25 >= prob_min_senal
+        and xg_total <= umbral_under
+        and prob_under_25 > prob_over_25
+    )
+
+    ok_cuota_over = (cuota_over is None) or (cuota_over <= cuota_max_senal)
+    ok_cuota_under = (cuota_under is None) or (cuota_under <= cuota_max_senal)
 
     ok_ev_over = (ev_over is None) or (ev_over >= ev_min_senal)
     ok_ev_under = (ev_under is None) or (ev_under >= ev_min_senal)
 
-    if apoya_over and ok_ev_over and prob_over_25 >= prob_under_25:
+    if alineacion_over and ok_cuota_over and ok_ev_over:
         senal = "SÍ APOSTAR +2.5"
-    elif apoya_under and ok_ev_under and prob_under_25 > prob_over_25:
+    elif alineacion_under and ok_cuota_under and ok_ev_under:
         senal = "SÍ APOSTAR -2.5"
     else:
         senal = "NO APOSTAR"
@@ -711,6 +724,7 @@ def _limpiar_todo() -> None:
     st.session_state["umbral_under_input"] = UMBRAL_XG_MAX_UNDER_25_DEF
     st.session_state["prob_min_input"] = PROB_MIN_SENAL_DEF
     st.session_state["ev_min_input"] = EV_MIN_SENAL_DEF
+    st.session_state["cuota_max_input"] = CUOTA_MAX_SENAL_DEF
     st.session_state["solo_activos"] = False
     for idx in range(NUM_PARTIDOS_LOTE):
         st.session_state[f"loc_{idx}"] = ""
@@ -747,6 +761,8 @@ def _inicializar_estado() -> None:
         st.session_state["prob_min_input"] = PROB_MIN_SENAL_DEF
     if "ev_min_input" not in st.session_state:
         st.session_state["ev_min_input"] = EV_MIN_SENAL_DEF
+    if "cuota_max_input" not in st.session_state:
+        st.session_state["cuota_max_input"] = CUOTA_MAX_SENAL_DEF
     if "solo_activos" not in st.session_state:
         st.session_state["solo_activos"] = False
 
@@ -797,6 +813,13 @@ def main() -> None:
             max_value=0.50,
             step=0.01,
             key="ev_min_input",
+        )
+        cuota_max_input = st.number_input(
+            "Cuota máxima señal",
+            min_value=1.50,
+            max_value=4.00,
+            step=0.05,
+            key="cuota_max_input",
         )
         solo_activos = st.checkbox("Mostrar solo SÍ APOSTAR", key="solo_activos")
         if st.button("🧹 Limpiar todo", key="btn_limpiar_sidebar"):
@@ -922,6 +945,7 @@ def main() -> None:
                 umbral_under=float(umbral_under_input),
                 prob_min_senal=float(prob_min_input),
                 ev_min_senal=float(ev_min_input),
+                cuota_max_senal=float(cuota_max_input),
             )
 
             ev_ov = f"{probs['ev_over']:+.3f}" if probs["ev_over"] is not None else "-"
