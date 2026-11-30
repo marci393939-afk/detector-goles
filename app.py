@@ -19,6 +19,7 @@ API_BASE_URL = "https://api.goal-api.com/v1"
 
 UMBRAL_XG_MIN_OVER_25 = 2.65
 UMBRAL_XG_MAX_UNDER_25 = 2.35
+MAX_XG_TOTAL_REALISTA = 4.20
 NUM_PARTIDOS_LOTE = 10
 
 FACTOR_PAIS_NORM = {
@@ -176,6 +177,14 @@ PALABRAS_RUIDO = {
     "RESULTADO EXACTO",
     "MAS SELECCIONES",
     "MÁS SELECCIONES",
+    "ULTIMOS PARTIDOS",
+    "MOSTRAR MAS PARTIDOS",
+    "TRAS PRORR",
+    "LOCAR",
+    "VISITANTE",
+    "GLTIMOS",
+    "PARTIOOS",
+    "COPAN",
 }
 
 VALORES_POR_DEFECTO = {
@@ -571,6 +580,16 @@ def ejecutar_ocr_franja_marcadores(img_bytes: bytes) -> str:
     )
 
 
+def _linea_es_fecha_o_hora(linea: str) -> bool:
+    if re.search(r"\b\d{4}\b", linea):
+        return True
+    if re.search(r"\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{1,4})?\b", linea):
+        return True
+    if re.search(r"\b(?:0?\d|1\d|2[0-3]):(?:00|15|30|45)\b", linea):
+        return True
+    return False
+
+
 def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, int]]:
     if not texto or not texto.strip():
         return []
@@ -580,13 +599,7 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
 
     for linea in texto.splitlines():
         l_limpia = linea.strip()
-        if not l_limpia:
-            continue
-        if re.search(r"\b\d{4}\b", l_limpia) or re.search(
-            r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", l_limpia
-        ):
-            continue
-        if re.search(r"\b(?:0?\d|1\d|2[0-3]):(?:00|15|30|45)\b", l_limpia):
+        if not l_limpia or _linea_es_fecha_o_hora(l_limpia):
             continue
 
         parejas = list(
@@ -596,13 +609,13 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
             goles_sueltos.clear()
             for m in parejas:
                 g1, g2 = int(m.group(1)), int(m.group(2))
-                if g1 <= 12 and g2 <= 12:
+                if g1 <= 8 and g2 <= 8:
                     marcadores.append((g1, g2))
             continue
 
         for tok in re.findall(r"\b\d{1,2}\b", l_limpia):
             val = int(tok)
-            if val <= 12:
+            if val <= 8:
                 goles_sueltos.append(val)
                 if len(goles_sueltos) == 2:
                     marcadores.append((goles_sueltos[0], goles_sueltos[1]))
@@ -613,9 +626,10 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
 
 def _detectar_equipo_titulo_ocr(texto_ocr: str) -> str:
     for linea in texto_ocr.splitlines():
-        m = re.search(r"ULTIMOS PARTIDOS:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE)
+        m = re.search(r"ultimos partidos:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE)
         if m:
-            return m.group(1).strip()
+            limpio = re.sub(r"[^a-z0-9\s]", " ", m.group(1)).strip()
+            return re.sub(r"\s+", " ", limpio)
     return ""
 
 
@@ -637,15 +651,9 @@ def _estimar_gf_gc_por_posicion(
     lineas_utiles = []
     for linea in texto_ocr.splitlines():
         l_limpia = linea.strip()
-        if not l_limpia:
+        if not l_limpia or _linea_es_fecha_o_hora(l_limpia):
             continue
-        if re.search(r"ULTIMOS PARTIDOS:", normalizar_texto(l_limpia), flags=re.IGNORECASE):
-            continue
-        if re.search(r"\b\d{4}\b", l_limpia) or re.search(
-            r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", l_limpia
-        ):
-            continue
-        if re.search(r"\b(?:0?\d|1\d|2[0-3]):(?:00|15|30|45)\b", l_limpia):
+        if re.search(r"ultimos partidos:", normalizar_texto(l_limpia), flags=re.IGNORECASE):
             continue
         lineas_utiles.append(l_limpia)
 
@@ -712,8 +720,8 @@ def _estimar_gf_gc_por_posicion(
 
     total = len(parejas)
     return (
-        round(min(6.0, max(0.0, gf_sum / total)), 2),
-        round(min(6.0, max(0.0, gc_sum / total)), 2),
+        round(min(3.5, max(0.2, gf_sum / total)), 2),
+        round(min(3.5, max(0.2, gc_sum / total)), 2),
     )
 
 
@@ -736,8 +744,8 @@ def _resumen_bloque_equipo(texto_bloque: str, parejas_bloque: list[tuple[int, in
     if gf_pos is not None and gc_pos is not None:
         gf_prom, gc_prom = gf_pos, gc_pos
     else:
-        gf_prom = round(min(6.0, max(0.0, sum(a for a, _ in parejas_bloque) / total)), 2)
-        gc_prom = round(min(6.0, max(0.0, sum(b for _, b in parejas_bloque) / total)), 2)
+        gf_prom = round(min(3.5, max(0.2, sum(a for a, _ in parejas_bloque) / total)), 2)
+        gc_prom = round(min(3.5, max(0.2, sum(b for _, b in parejas_bloque) / total)), 2)
 
     return {
         "gf": gf_prom,
@@ -783,6 +791,20 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
     }
 
 
+def _es_nombre_equipo_valido(nombre: str) -> bool:
+    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.]", "", nombre).strip()
+    if len(limpio) < 3 or len(limpio) > 32:
+        return False
+    palabras = limpio.split()
+    if not palabras or len(palabras) > 4:
+        return False
+    if all(len(p) <= 2 for p in palabras):
+        return False
+    if sum(c.isalpha() for c in limpio) < 3:
+        return False
+    return True
+
+
 def _es_token_basura_ocr(token: str) -> bool:
     limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", "", token)
     if len(limpio) < 2:
@@ -797,25 +819,22 @@ def _es_token_basura_ocr(token: str) -> bool:
 def limpiar_lineas_ocr(texto_ocr: str) -> list[str]:
     lineas_limpias = []
     for linea in texto_ocr.splitlines():
-        limpia = linea.strip()
-        if not limpia:
+        limpia = re.sub(r"[«»©®™|{}~<>\\]", " ", linea).strip()
+        if not limpia or _linea_es_fecha_o_hora(limpia):
             continue
 
         limpia = re.sub(r"\bSTREAM\b", " ", limpia, flags=re.IGNORECASE)
-        limpia = re.sub(r"\s+", " ", limpia).strip(" |")
+        limpia = re.sub(r"\s+", " ", limpia).strip(" -.")
         if not limpia:
             continue
 
         if "_" in limpia or "=" in limpia:
             continue
 
-        if re.fullmatch(r"\d{1,2}[:.\-]\d{1,2}(?:[:.\-]\d{2,4})?", limpia):
-            continue
-
         if limpia.startswith("@") or re.fullmatch(r"1\s+[xX]{1,2}\s+2", limpia):
             continue
 
-        mayus = limpia.upper()
+        mayus = normalizar_texto(limpia).upper()
         if any(palabra in mayus for palabra in PALABRAS_RUIDO):
             continue
 
@@ -827,7 +846,7 @@ def limpiar_lineas_ocr(texto_ocr: str) -> list[str]:
             continue
 
         letras = sum(c.isalpha() for c in limpia)
-        if letras < 2:
+        if letras < 3:
             continue
 
         lineas_limpias.append(limpia)
@@ -837,33 +856,32 @@ def limpiar_lineas_ocr(texto_ocr: str) -> list[str]:
 
 def _extraer_equipos_de_linea(linea: str) -> list[str]:
     partes = re.split(
-        r"\s*(?:>|\bvs\.?\b|\s-\s|\d{1,2}:\d{2})\s*", linea, flags=re.IGNORECASE
+        r"\s*(?:\bvs\.?\b|\s+-\s+|\d{1,2}:\d{2})\s*", linea, flags=re.IGNORECASE
     )
     encontrados: list[str] = []
     for parte in partes:
-        limpia_parte = re.sub(r"\b\d+\b", "", parte).strip(" -|>/\\")
+        limpia_parte = re.sub(r"\b\d+\b", "", parte).strip(" -./")
         limpia_parte = re.sub(r"\s+", " ", limpia_parte).strip()
+        if not _es_nombre_equipo_valido(limpia_parte):
+            continue
         if limpia_parte.isupper() and len(limpia_parte) <= 4:
             continue
         if _es_token_basura_ocr(limpia_parte):
             continue
-        if 2 <= len(limpia_parte) <= 35 and limpia_parte not in encontrados:
+        if limpia_parte not in encontrados:
             encontrados.append(limpia_parte)
     return encontrados
 
 
 def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
+    titulo_eq = _detectar_equipo_titulo_ocr(texto_ocr)
     lineas = limpiar_lineas_ocr(texto_ocr)
     candidatos_cruce: list[str] = []
     equipos: list[str] = []
 
     for linea in lineas:
-        if re.search(r"[|{}~<>\\]", linea) and ">" not in linea:
-            continue
-
         es_cruce = bool(
-            ">" in linea
-            or re.search(r"\bvs\.?\b", linea, flags=re.IGNORECASE)
+            re.search(r"\bvs\.?\b", linea, flags=re.IGNORECASE)
             or re.search(r"\b\d{1,2}:\d{2}\b", linea)
         )
 
@@ -880,30 +898,28 @@ def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
             if eq not in equipos:
                 equipos.append(eq)
 
-    if not candidatos_cruce and len(equipos) == 1:
-        palabras = equipos[0].split()
-        if len(palabras) == 2 and all(len(p) >= 3 and p[0].isupper() for p in palabras):
-            return palabras[0], palabras[1]
+    if len(candidatos_cruce) >= 2:
+        return candidatos_cruce[0], candidatos_cruce[1]
 
-    fuente = candidatos_cruce if len(candidatos_cruce) >= 2 else equipos
-    local = fuente[0] if len(fuente) >= 1 else ""
-    visitante = fuente[1] if len(fuente) >= 2 else ""
-    return local, visitante
+    if len(equipos) >= 2:
+        return equipos[0], equipos[1]
+
+    if titulo_eq:
+        return titulo_eq.title(), "Visitante"
+
+    return "", ""
 
 
 def _dividir_texto_por_bloques_ultimos_partidos(texto_ocr: str) -> tuple[str, str, str]:
-    """
-    Si el OCR detecta 'ULTIMOS PARTIDOS: <EQUIPO>', separa el bloque superior y el inferior
-    devolviendo (texto_arriba, texto_abajo, nombre_equipo_abajo).
-    """
     lineas = texto_ocr.splitlines()
     idx_sep = None
     nombre_abajo = ""
     for idx, linea in enumerate(lineas):
-        m = re.search(r"ULTIMOS PARTIDOS:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE)
+        m = re.search(r"ultimos partidos:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE)
         if m:
             idx_sep = idx
-            nombre_abajo = m.group(1).strip().title()
+            limpio = re.sub(r"[^a-z0-9\s]", " ", m.group(1)).strip()
+            nombre_abajo = re.sub(r"\s+", " ", limpio).title()
             break
 
     if idx_sep is None:
@@ -915,14 +931,10 @@ def _dividir_texto_por_bloques_ultimos_partidos(texto_ocr: str) -> tuple[str, st
 
 
 def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
-    """
-    Extrae de una captura de partido (con los últimos partidos de ambos equipos)
-    los nombres sugeridos y los promedios/tendencias de goles separando ambos bloques.
-    """
     local_sug, vis_sug = sugerir_equipos_candidatos(texto_ocr)
     arriba_txt, abajo_txt, eq_abajo_titulo = _dividir_texto_por_bloques_ultimos_partidos(texto_ocr)
 
-    if eq_abajo_titulo and not vis_sug:
+    if eq_abajo_titulo and (not vis_sug or vis_sug == "Visitante"):
         vis_sug = eq_abajo_titulo
 
     parejas_total = _extraer_parejas_de_texto(texto_franja, limite=20)
@@ -933,13 +945,13 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
         p_arriba = _extraer_parejas_de_texto(arriba_txt, limite=10)
         p_abajo = _extraer_parejas_de_texto(abajo_txt, limite=10)
         if not p_arriba and not p_abajo and len(parejas_total) >= 6:
-            mitad = len(parejas_total) // 2
+            mitad = min(10, len(parejas_total) // 2)
             p_arriba = parejas_total[:mitad]
             p_abajo = parejas_total[mitad : mitad + 10]
         res_l = _resumen_bloque_equipo(arriba_txt, p_arriba)
         res_v = _resumen_bloque_equipo(abajo_txt, p_abajo)
     elif len(parejas_total) >= 12:
-        mitad = len(parejas_total) // 2
+        mitad = min(10, len(parejas_total) // 2)
         p_arriba = parejas_total[:mitad]
         p_abajo = parejas_total[mitad : mitad + 10]
         res_l = _resumen_bloque_equipo(texto_ocr, p_arriba)
@@ -947,8 +959,8 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
     else:
         res_l = _resumen_bloque_equipo(texto_ocr, parejas_total[:10])
         res_v = {
-            "gf": max(0.35, round(res_l["gc"] * 0.95 + 0.10, 2)),
-            "gc": max(0.35, round(res_l["gf"] * 0.95 + 0.10, 2)),
+            "gf": max(0.40, round(res_l["gc"] * 0.92 + 0.08, 2)),
+            "gc": max(0.40, round(res_l["gf"] * 0.92 + 0.08, 2)),
             "pct_over": res_l["pct_over"],
             "pct_under": res_l["pct_under"],
             "marcadores": [],
@@ -966,7 +978,7 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
         "pct_over_vis": res_v["pct_over"],
         "pct_under_vis": res_v["pct_under"],
         "total_marcadores": len(parejas_total),
-        "marcadores": [f"{a}-{b}" for a, b in parejas_total],
+        "marcadores": [f"{a}-{b}" for a, b in parejas_total[:20]],
     }
 
 
@@ -1000,10 +1012,10 @@ def calcular_xg_moderado(
     peso_h2h: float = 0.12,
     factor_localia: float = 0.05,
 ) -> tuple[float, float]:
-    gf_l = min(max(gf_local_10, 0.15), 3.8)
-    gc_l = min(max(gc_local_10, 0.15), 3.8)
-    gf_v = min(max(gf_vis_10, 0.15), 3.8)
-    gc_v = min(max(gc_vis_10, 0.15), 3.8)
+    gf_l = min(max(gf_local_10, 0.25), 2.80)
+    gc_l = min(max(gc_local_10, 0.25), 2.80)
+    gf_v = min(max(gf_vis_10, 0.25), 2.80)
+    gc_v = min(max(gc_vis_10, 0.25), 2.80)
 
     xg_local = ((gf_l + gc_v) / 2.0) * (1.0 + factor_localia)
     xg_visitante = ((gf_v + gc_l) / 2.0) * (1.0 - factor_localia)
@@ -1016,8 +1028,8 @@ def calcular_xg_moderado(
 
     if pct_over_local is not None and pct_over_vis is not None:
         pct_medio_over = (pct_over_local + pct_over_vis) / 2.0
-        ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.90
-        ajuste_tendencia = min(1.42, max(0.75, ajuste_tendencia))
+        ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.45
+        ajuste_tendencia = min(1.18, max(0.84, ajuste_tendencia))
         xg_local *= ajuste_tendencia
         xg_visitante *= ajuste_tendencia
 
@@ -1026,8 +1038,8 @@ def calcular_xg_moderado(
         imp_v = 1.0 / cuota_vis
         if (imp_l + imp_v) > 0:
             ratio_1x2 = imp_l / (imp_l + imp_v)
-            sesgo = 1.0 + ((ratio_1x2 - 0.50) * 0.22)
-            sesgo = min(1.12, max(0.88, sesgo))
+            sesgo = 1.0 + ((ratio_1x2 - 0.50) * 0.20)
+            sesgo = min(1.10, max(0.90, sesgo))
             xg_local *= sesgo
             xg_visitante *= (2.0 - sesgo)
 
@@ -1040,7 +1052,7 @@ def calcular_xg_moderado(
         xg_visitante *= 0.97
 
     if goles_h2h_prom is not None and goles_h2h_prom > 0:
-        h2h_mod = min(max(goles_h2h_prom, 0.5), 5.0)
+        h2h_mod = min(max(goles_h2h_prom, 0.5), 4.5)
         total_base = xg_local + xg_visitante
         total_ajustado = ((1.0 - peso_h2h) * total_base) + (peso_h2h * h2h_mod)
         if total_base > 0:
@@ -1048,7 +1060,15 @@ def calcular_xg_moderado(
             xg_local *= factor
             xg_visitante *= factor
 
-    return round(max(0.15, xg_local), 2), round(max(0.15, xg_visitante), 2)
+    xg_local = max(0.20, xg_local)
+    xg_visitante = max(0.20, xg_visitante)
+    suma_xg = xg_local + xg_visitante
+    if suma_xg > MAX_XG_TOTAL_REALISTA:
+        escala = MAX_XG_TOTAL_REALISTA / suma_xg
+        xg_local *= escala
+        xg_visitante *= escala
+
+    return round(xg_local, 2), round(xg_visitante, 2)
 
 
 def poisson_pmf(k: int, lam: float) -> float:
