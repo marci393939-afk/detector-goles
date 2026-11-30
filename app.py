@@ -5,7 +5,6 @@ from io import BytesIO
 
 from PIL import Image, ImageEnhance, ImageOps
 import pytesseract
-import requests
 import streamlit as st
 
 
@@ -15,12 +14,10 @@ st.set_page_config(
     layout="wide",
 )
 
-API_BASE_URL = "https://api.goal-api.com/v1"
-
-UMBRAL_XG_MIN_OVER_25_DEF = 2.55
-UMBRAL_XG_MAX_UNDER_25_DEF = 2.45
-PROB_MIN_SENAL_DEF = 50.0
-EV_MIN_SENAL_DEF = 0.0
+UMBRAL_XG_MIN_OVER_25_DEF = 2.60
+UMBRAL_XG_MAX_UNDER_25_DEF = 2.40
+PROB_MIN_SENAL_DEF = 52.0
+EV_MIN_SENAL_DEF = 0.02
 NUM_PARTIDOS_LOTE = 10
 
 FACTOR_PAIS_NORM = {
@@ -51,95 +48,6 @@ FACTOR_PAIS_NORM = {
     "polonia": 1.00,
     "singapur": 1.04,
     "otro / general": 1.00,
-}
-
-TRADUCCION_PAIS_API = {
-    "spain": "España",
-    "england": "Inglaterra",
-    "germany": "Alemania",
-    "italy": "Italia",
-    "france": "Francia",
-    "portugal": "Portugal",
-    "netherlands": "Países Bajos",
-    "belgium": "Bélgica",
-    "colombia": "Colombia",
-    "argentina": "Argentina",
-    "brazil": "Brasil",
-    "venezuela": "Venezuela",
-    "chile": "Chile",
-    "peru": "Perú",
-    "uruguay": "Uruguay",
-    "mexico": "México",
-    "guatemala": "Guatemala",
-    "usa": "Estados Unidos",
-    "united states": "Estados Unidos",
-    "japan": "Japón",
-    "south korea": "Corea del Sur",
-    "australia": "Australia",
-    "north macedonia": "Macedonia del Norte",
-    "poland": "Polonia",
-    "singapore": "Singapur",
-    "bulgaria": "Bulgaria",
-}
-
-ALIAS_EQUIPOS = {
-    "marsella": "Marseille",
-    "olympique marsella": "Marseille",
-    "olympique de marsella": "Marseille",
-    "psg": "Paris Saint Germain",
-    "paris sg": "Paris Saint Germain",
-    "bayern": "Bayern Munich",
-    "bayern munich": "Bayern Munich",
-    "inter": "Inter",
-    "inter milan": "Inter",
-    "ac milan": "AC Milan",
-    "milan": "AC Milan",
-    "atletico": "Atletico Madrid",
-    "atletico madrid": "Atletico Madrid",
-    "atletico de madrid": "Atletico Madrid",
-    "athletic": "Athletic Club",
-    "athletic bilbao": "Athletic Club",
-    "betis": "Real Betis",
-    "celta": "Celta Vigo",
-    "celta de vigo": "Celta Vigo",
-    "espanyol": "Espanyol",
-    "espanol": "Espanyol",
-    "sevilla": "Sevilla",
-    "barcelona": "Barcelona",
-    "fc barcelona": "Barcelona",
-    "real madrid": "Real Madrid",
-    "manchester utd": "Manchester United",
-    "manchester united": "Manchester United",
-    "manchester city": "Manchester City",
-    "newcastle": "Newcastle",
-    "tottenham": "Tottenham",
-    "sporting": "Sporting CP",
-    "sporting lisboa": "Sporting CP",
-    "oporto": "FC Porto",
-    "porto": "FC Porto",
-    "benfica": "Benfica",
-    "estrasburgo": "Strasbourg",
-    "niza": "Nice",
-    "lyon": "Lyon",
-    "monaco": "Monaco",
-    "lille": "Lille",
-    "colonia": "FC Koln",
-    "maguncia": "FSV Mainz 05",
-    "friburgo": "SC Freiburg",
-    "eintracht": "Eintracht Frankfurt",
-    "dortmund": "Borussia Dortmund",
-    "borussia dortmund": "Borussia Dortmund",
-    "leverkusen": "Bayer Leverkusen",
-    "napoles": "Napoli",
-    "napoli": "Napoli",
-    "juventus": "Juventus",
-    "roma": "AS Roma",
-    "lazio": "Lazio",
-    "fiorentina": "Fiorentina",
-    "coquimbo": "Coquimbo Unido",
-    "limache": "Deportes Limache",
-    "coban imperial": "Coban Imperial",
-    "csd coban imperial": "Coban Imperial",
 }
 
 PALABRAS_RUIDO = {
@@ -681,7 +589,8 @@ def calcular_xg_moderado(
 
 
 def poisson_pmf(k: int, lam: float) -> float:
-    return (math.exp(-lam) * (lam ** k)) / math.factorial(k)
+    lam_seguro = max(0.01, float(lam))
+    return math.exp(-lam_seguro + k * math.log(lam_seguro) - math.lgamma(k + 1))
 
 
 def _tau_dixon_coles(x: int, y: int, lam_x: float, lam_y: float, rho: float = -0.07) -> float:
@@ -741,15 +650,23 @@ def calcular_probabilidades_goles(
     ev_over = ((prob_over_25 / 100.0) * cuota_over) - 1.0 if cuota_over else None
     ev_under = ((prob_under_25 / 100.0) * cuota_under) - 1.0 if cuota_under else None
 
-    cumple_over_modelo = prob_over_25 >= prob_min_senal or xg_total >= umbral_over
-    cumple_under_modelo = prob_under_25 >= prob_min_senal or xg_total <= umbral_under
+    cumple_over_simetrico = (
+        prob_over_25 >= prob_min_senal
+        and xg_total >= umbral_over
+        and prob_over_25 >= prob_under_25
+    )
+    cumple_under_simetrico = (
+        prob_under_25 >= prob_min_senal
+        and xg_total <= umbral_under
+        and prob_under_25 > prob_over_25
+    )
 
     ok_ev_over = (ev_over is None) or (ev_over >= ev_min_senal)
     ok_ev_under = (ev_under is None) or (ev_under >= ev_min_senal)
 
-    if cumple_over_modelo and ok_ev_over and prob_over_25 >= prob_under_25:
+    if cumple_over_simetrico and ok_ev_over:
         senal = "SÍ APOSTAR +2.5"
-    elif cumple_under_modelo and ok_ev_under and prob_under_25 > prob_over_25:
+    elif cumple_under_simetrico and ok_ev_under:
         senal = "SÍ APOSTAR -2.5"
     else:
         senal = "NO APOSTAR"
@@ -798,6 +715,11 @@ def _limpiar_todo() -> None:
     st.session_state["uploader_version"] = st.session_state.get("uploader_version", 0) + 1
     st.session_state["pais_local_txt"] = ""
     st.session_state["pais_visitante_txt"] = ""
+    st.session_state["umbral_over_input"] = UMBRAL_XG_MIN_OVER_25_DEF
+    st.session_state["umbral_under_input"] = UMBRAL_XG_MAX_UNDER_25_DEF
+    st.session_state["prob_min_input"] = PROB_MIN_SENAL_DEF
+    st.session_state["ev_min_input"] = EV_MIN_SENAL_DEF
+    st.session_state["solo_activos"] = False
     for idx in range(NUM_PARTIDOS_LOTE):
         st.session_state[f"loc_{idx}"] = ""
         st.session_state[f"vis_{idx}"] = ""
@@ -825,6 +747,16 @@ def _inicializar_estado() -> None:
         st.session_state["pais_local_txt"] = ""
     if "pais_visitante_txt" not in st.session_state:
         st.session_state["pais_visitante_txt"] = ""
+    if "umbral_over_input" not in st.session_state:
+        st.session_state["umbral_over_input"] = UMBRAL_XG_MIN_OVER_25_DEF
+    if "umbral_under_input" not in st.session_state:
+        st.session_state["umbral_under_input"] = UMBRAL_XG_MAX_UNDER_25_DEF
+    if "prob_min_input" not in st.session_state:
+        st.session_state["prob_min_input"] = PROB_MIN_SENAL_DEF
+    if "ev_min_input" not in st.session_state:
+        st.session_state["ev_min_input"] = EV_MIN_SENAL_DEF
+    if "solo_activos" not in st.session_state:
+        st.session_state["solo_activos"] = False
 
 
 def main() -> None:
@@ -851,30 +783,30 @@ def main() -> None:
             min_value=2.00,
             max_value=4.50,
             step=0.05,
-            value=UMBRAL_XG_MIN_OVER_25_DEF,
+            key="umbral_over_input",
         )
         umbral_under_input = st.number_input(
             "Umbral xG máximo -2.5",
             min_value=1.00,
             max_value=3.00,
             step=0.05,
-            value=UMBRAL_XG_MAX_UNDER_25_DEF,
+            key="umbral_under_input",
         )
         prob_min_input = st.number_input(
             "Probabilidad mínima señal (%)",
             min_value=45.0,
             max_value=85.0,
             step=1.0,
-            value=PROB_MIN_SENAL_DEF,
+            key="prob_min_input",
         )
         ev_min_input = st.number_input(
             "EV mínimo con cuota",
             min_value=-0.20,
             max_value=0.50,
             step=0.01,
-            value=EV_MIN_SENAL_DEF,
+            key="ev_min_input",
         )
-        solo_activos = st.checkbox("Mostrar solo SÍ APOSTAR", value=False)
+        solo_activos = st.checkbox("Mostrar solo SÍ APOSTAR", key="solo_activos")
         if st.button("🧹 Limpiar todo", key="btn_limpiar_sidebar"):
             _limpiar_todo()
             st.rerun()
