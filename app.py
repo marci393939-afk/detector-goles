@@ -1070,14 +1070,14 @@ def _inicializar_estado() -> None:
 def main() -> None:
     _inicializar_estado()
     st.title("⚽ Detector de Goles (+2.5 / -2.5)")
-    st.caption("Modelo Dixon-Coles moderado con soporte OCR y consulta opcional por API.")
+    st.caption("Análisis de lote de hasta 10 equipos con cuota X y cuotas +/- 2.5.")
 
     with st.sidebar:
         st.header("Configuración")
         api_key_input = st.text_input("API Key (opcional)", type="password")
         api_key = obtener_api_key(api_key_input)
 
-        st.subheader("Cuotas (X y +/- 2.5)")
+        st.subheader("Cuotas del Partido")
         cuota_empate_txt = st.text_input("Cuota Empate (X)", key="cuota_empate_txt")
         cuota_over_25_txt = st.text_input("Cuota Over +2.5", key="cuota_over_25_txt")
         cuota_under_25_txt = st.text_input("Cuota Under -2.5", key="cuota_under_25_txt")
@@ -1086,26 +1086,32 @@ def main() -> None:
         pais_local_txt = st.text_input("País / Liga Local", key="pais_local_txt")
         pais_visitante_txt = st.text_input("País / Liga Visitante", key="pais_visitante_txt")
 
-    col1, col2 = st.columns(2)
+    st.subheader(f"Lote de hasta {NUM_PARTIDOS_LOTE} equipos / partidos")
+    filas_iniciales = [
+        {
+            "Partido": f"Partido {i + 1}",
+            "Local": "",
+            "Visitante": "",
+            "GF_L": 1.40,
+            "GC_L": 1.25,
+            "GF_V": 1.30,
+            "GC_V": 1.25,
+            "Over_L_%": 50.0,
+            "Over_V_%": 50.0,
+            "H2H": 2.50,
+            "Cuota_X": cuota_empate_txt,
+            "Cuota_+2.5": cuota_over_25_txt,
+            "Cuota_-2.5": cuota_under_25_txt,
+        }
+        for i in range(NUM_PARTIDOS_LOTE)
+    ]
 
-    with col1:
-        st.subheader("Local (últimos partidos)")
-        eq_local = st.text_input("Equipo Local", value="")
-        gf_local_10 = st.number_input("GF Local (prom.)", min_value=0.0, max_value=8.0, step=0.05, key="gf_local_10")
-        gc_local_10 = st.number_input("GC Local (prom.)", min_value=0.0, max_value=8.0, step=0.05, key="gc_local_10")
-        pct_over_local_10 = st.number_input("% Over +2.5 Local", min_value=0.0, max_value=100.0, step=1.0, key="pct_over_local_10")
-
-    with col2:
-        st.subheader("Visitante (últimos partidos)")
-        eq_visitante = st.text_input("Equipo Visitante", value="")
-        gf_vis_10 = st.number_input("GF Visitante (prom.)", min_value=0.0, max_value=8.0, step=0.05, key="gf_vis_10")
-        gc_vis_10 = st.number_input("GC Visitante (prom.)", min_value=0.0, max_value=8.0, step=0.05, key="gc_vis_10")
-        pct_over_vis_10 = st.number_input("% Over +2.5 Visitante", min_value=0.0, max_value=100.0, step=1.0, key="pct_over_vis_10")
-
-    usar_h2h = st.checkbox("Incluir promedio H2H", key="usar_h2h")
-    goles_h2h_prom = None
-    if usar_h2h:
-        goles_h2h_prom = st.number_input("Promedio goles H2H", min_value=0.0, max_value=10.0, step=0.05, key="goles_h2h_prom")
+    df_lote = st.data_editor(
+        filas_iniciales,
+        num_rows="fixed",
+        use_container_width=True,
+        key="tabla_lote_10",
+    )
 
     with st.expander("📷 Cargar captura por OCR"):
         archivo_img = st.file_uploader("Sube captura de resultados", type=["png", "jpg", "jpeg", "webp"])
@@ -1121,77 +1127,93 @@ def main() -> None:
                 st.session_state["gc_vis_10"] = datos_ocr["gc_vis"]
                 st.session_state["pct_over_local_10"] = datos_ocr["pct_over_local"]
                 st.session_state["pct_over_vis_10"] = datos_ocr["pct_over_vis"]
+                st.success(f"Marcadores detectados: {datos_ocr['total_marcadores']}")
                 st.rerun()
 
-    if api_key and eq_local.strip() and eq_visitante.strip():
-        if st.button("🔄 Consultar datos en API"):
-            try:
-                t_loc = buscar_equipo_api(eq_local, api_key, pais_local_txt or None)
-                t_vis = buscar_equipo_api(eq_visitante, api_key, pais_visitante_txt or None)
-                if t_loc and t_loc.get("id"):
-                    res_loc = obtener_promedios_10_api(int(t_loc["id"]), api_key)
-                    if res_loc:
-                        st.session_state["gf_local_10"] = res_loc["gf_prom"]
-                        st.session_state["gc_local_10"] = res_loc["gc_prom"]
-                        st.session_state["pct_over_local_10"] = res_loc["pct_over_25"]
-                    if not pais_local_txt and t_loc.get("country"):
-                        st.session_state["pais_local_txt"] = formatear_pais_detectado(t_loc["country"])
-                if t_vis and t_vis.get("id"):
-                    res_vis = obtener_promedios_10_api(int(t_vis["id"]), api_key)
-                    if res_vis:
-                        st.session_state["gf_vis_10"] = res_vis["gf_prom"]
-                        st.session_state["gc_vis_10"] = res_vis["gc_prom"]
-                        st.session_state["pct_over_vis_10"] = res_vis["pct_over_25"]
-                    if not pais_visitante_txt and t_vis.get("country"):
-                        st.session_state["pais_visitante_txt"] = formatear_pais_detectado(t_vis["country"])
-                if t_loc and t_vis and t_loc.get("id") and t_vis.get("id"):
-                    res_h2h = obtener_h2h_api(int(t_loc["id"]), int(t_vis["id"]), api_key)
-                    if res_h2h:
-                        st.session_state["usar_h2h"] = True
-                        st.session_state["goles_h2h_prom"] = res_h2h["goles_prom"]
-                st.rerun()
-            except Exception as exc:
-                st.warning(f"No se pudo consultar la API: {exc}")
+    resultados_lote = []
+    for fila in df_lote:
+        loc = str(fila.get("Local") or "").strip()
+        vis = str(fila.get("Visitante") or "").strip()
+        gf_l = float(fila.get("GF_L") or 1.40)
+        gc_l = float(fila.get("GC_L") or 1.25)
+        gf_v = float(fila.get("GF_V") or 1.30)
+        gc_v = float(fila.get("GC_V") or 1.25)
+        ov_l = float(fila.get("Over_L_%") or 50.0)
+        ov_v = float(fila.get("Over_V_%") or 50.0)
+        h2h_val = float(fila.get("H2H") or 0.0)
 
-    cuota_x = parsear_cuota(cuota_empate_txt)
-    cuota_over = parsear_cuota(cuota_over_25_txt)
-    cuota_under = parsear_cuota(cuota_under_25_txt)
+        c_x = parsear_cuota(str(fila.get("Cuota_X") or cuota_empate_txt))
+        c_ov = parsear_cuota(str(fila.get("Cuota_+2.5") or cuota_over_25_txt))
+        c_un = parsear_cuota(str(fila.get("Cuota_-2.5") or cuota_under_25_txt))
 
-    xg_l, xg_v = calcular_xg_moderado(
-        gf_local_10=gf_local_10,
-        gc_local_10=gc_local_10,
-        gf_vis_10=gf_vis_10,
-        gc_vis_10=gc_vis_10,
-        goles_h2h_prom=goles_h2h_prom if usar_h2h else None,
-        pais_local=pais_local_txt,
-        pais_visitante=pais_visitante_txt,
-        cuota_empate=cuota_x,
-        pct_over_local=pct_over_local_10,
-        pct_over_vis=pct_over_vis_10,
-    )
+        if not loc and not vis and fila.get("Partido") != "Partido 1":
+            continue
 
-    stats = calcular_probabilidades_goles(
-        xg_local=xg_l,
-        xg_visitante=xg_v,
-        cuota_empate=cuota_x,
-    )
+        xg_l, xg_v = calcular_xg_moderado(
+            gf_local_10=gf_l,
+            gc_local_10=gc_l,
+            gf_vis_10=gf_v,
+            gc_vis_10=gc_v,
+            goles_h2h_prom=h2h_val if h2h_val > 0 else None,
+            pais_local=pais_local_txt,
+            pais_visitante=pais_visitante_txt,
+            cuota_empate=c_x,
+            pct_over_local=ov_l,
+            pct_over_vis=ov_v,
+        )
+        probs = calcular_probabilidades_goles(
+            xg_local=xg_l,
+            xg_visitante=xg_v,
+            cuota_empate=c_x,
+        )
 
-    st.divider()
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("xG Total", f"{stats['xg_total']:.2f}", f"L: {xg_l:.2f} | V: {xg_v:.2f}")
-    m2.metric("Prob. Over +2.5", f"{stats['prob_over_25']:.1f}%")
-    m3.metric("Prob. Under -2.5", f"{stats['prob_under_25']:.1f}%")
-    m4.metric("Señal", stats["senal"])
+        ev_ov = round(((probs["prob_over_25"] / 100.0) * c_ov) - 1.0, 3) if c_ov else None
+        ev_un = round(((probs["prob_under_25"] / 100.0) * c_un) - 1.0, 3) if c_un else None
 
-    if cuota_over:
-        ev_over = round(((stats["prob_over_25"] / 100.0) * cuota_over) - 1.0, 3)
-        st.write(f"**Over +2.5 (@{cuota_over:.2f}):** EV = `{ev_over:+.3f}`")
-    if cuota_under:
-        ev_under = round(((stats["prob_under_25"] / 100.0) * cuota_under) - 1.0, 3)
-        st.write(f"**Under -2.5 (@{cuota_under:.2f}):** EV = `{ev_under:+.3f}`")
+        resultados_lote.append(
+            {
+                "Partido": fila.get("Partido"),
+                "Cruce": f"{loc or 'Local'} vs {vis or 'Visitante'}",
+                "xG_Total": probs["xg_total"],
+                "Prob_+2.5_%": probs["prob_over_25"],
+                "Prob_-2.5_%": probs["prob_under_25"],
+                "Cuota_X": c_x,
+                "EV_+2.5": ev_ov,
+                "EV_-2.5": ev_un,
+                "Señal": probs["senal"],
+                "Top_Marcadores": ", ".join(f"{m['marcador']} ({m['prob']}%)" for m in probs["top_marcadores"][:3]),
+            }
+        )
 
-    st.subheader("Marcadores más probables")
-    st.dataframe(stats["top_marcadores"], use_container_width=True, hide_index=True)
+    st.subheader("Resultados del Lote")
+    st.dataframe(resultados_lote, use_container_width=True, hide_index=True)
+
+    if api_key and st.button("🔄 Actualizar datos en API para equipos cargados"):
+        for fila in df_lote:
+            loc = str(fila.get("Local") or "").strip()
+            vis = str(fila.get("Visitante") or "").strip()
+            if loc:
+                try:
+                    t_loc = buscar_equipo_api(loc, api_key, pais_local_txt or None)
+                    if t_loc and t_loc.get("id"):
+                        res_loc = obtener_promedios_10_api(int(t_loc["id"]), api_key)
+                        if res_loc:
+                            fila["GF_L"] = res_loc["gf_prom"]
+                            fila["GC_L"] = res_loc["gc_prom"]
+                            fila["Over_L_%"] = res_loc["pct_over_25"]
+                except Exception:
+                    pass
+            if vis:
+                try:
+                    t_vis = buscar_equipo_api(vis, api_key, pais_visitante_txt or None)
+                    if t_vis and t_vis.get("id"):
+                        res_vis = obtener_promedios_10_api(int(t_vis["id"]), api_key)
+                        if res_vis:
+                            fila["GF_V"] = res_vis["gf_prom"]
+                            fila["GC_V"] = res_vis["gc_prom"]
+                            fila["Over_V_%"] = res_vis["pct_over_25"]
+                except Exception:
+                    pass
 
 
 if __name__ == "__main__":
