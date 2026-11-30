@@ -196,6 +196,8 @@ PALABRAS_RUIDO = {
     "MESTER",
     "PACETSBS",
     "AACTIOOS",
+    "WWITTE",
+    "RAMA",
 }
 
 VALORES_POR_DEFECTO = {
@@ -815,7 +817,10 @@ def _es_token_basura_ocr(token: str) -> bool:
         return True
     if len(bajo) <= 6 and re.search(r"[A-Z]{2,}[a-z]+[A-Z]|[a-z]+[A-Z]{2,}", limpio):
         return True
-    if re.search(r"(?:aa|ee|ii|oo|uu|bs|ts|ck|xz|zq)", bajo):
+    if re.search(
+        r"(?:aa|ee|ii|oo|uu|ww|bb|dd|ff|gg|hh|jj|kk|mm|pp|qq|rr|tt|vv|xx|yy|zz|bs|ts|ck|xz|zq)",
+        bajo,
+    ):
         return True
     if len(bajo) >= 7 and not re.search(r"[aeiou]", bajo):
         return True
@@ -826,14 +831,16 @@ def _es_nombre_equipo_valido(nombre: str) -> bool:
     if ":" in nombre or "/" in nombre or "\\" in nombre:
         return False
     limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.]", "", nombre).strip()
-    if len(limpio) < 3 or len(limpio) > 26:
+    if len(limpio) < 4 or len(limpio) > 26:
         return False
     palabras = limpio.split()
     if not palabras or len(palabras) > 3:
         return False
     if len(palabras) == 1 and len(palabras[0]) <= 3:
         return False
-    if all(len(p) <= 3 for p in palabras):
+    if any(len(p) <= 2 for p in palabras):
+        return False
+    if all(len(p) <= 4 for p in palabras):
         return False
     if normalizar_texto(limpio) in {"casa", "fuera", "local", "visitante"}:
         return False
@@ -1084,7 +1091,7 @@ def calcular_xg_moderado(
         if (imp_o + imp_u) > 0:
             prob_o_mercado = imp_o / (imp_o + imp_u)
             if prob_o_mercado < 0.50:
-                f_under = max(0.74, 0.87 - ((0.50 - prob_o_mercado) * 0.55))
+                f_under = max(0.70, 0.84 - ((0.50 - prob_o_mercado) * 0.65))
                 xg_local *= f_under
                 xg_visitante *= f_under
             elif prob_o_mercado > 0.55:
@@ -1503,18 +1510,25 @@ def procesar_lote_10_partidos(
 
     for idx, fila in enumerate(filas_entrada, start=1):
         archivo = fila.get("archivo")
+        local_manual = (fila.get("local_manual") or "").strip()
+        vis_manual = (fila.get("vis_manual") or "").strip()
         cuota_1 = parsear_cuota(fila.get("cuota_1", ""))
         cuota_x = parsear_cuota(fila.get("cuota_x", ""))
         cuota_2 = parsear_cuota(fila.get("cuota_2", ""))
         cuota_o25 = parsear_cuota(fila.get("cuota_o25", ""))
         cuota_u25 = parsear_cuota(fila.get("cuota_u25", ""))
 
-        if archivo is None and not any([cuota_1, cuota_x, cuota_2, cuota_o25, cuota_u25]):
+        if (
+            archivo is None
+            and not local_manual
+            and not vis_manual
+            and not any([cuota_1, cuota_x, cuota_2, cuota_o25, cuota_u25])
+        ):
             continue
 
         datos_ocr = {
-            "local": f"Local {idx}",
-            "visitante": f"Visitante {idx}",
+            "local": local_manual or f"Local {idx}",
+            "visitante": vis_manual or f"Visitante {idx}",
             "gf_local": 1.35,
             "gc_local": 1.20,
             "gf_vis": 1.30,
@@ -1533,10 +1547,11 @@ def procesar_lote_10_partidos(
             t_franja = ejecutar_ocr_franja_marcadores(raw_bytes)
             extraido = extraer_datos_captura_lote(t_full, t_franja)
             datos_ocr.update(extraido)
-            if not datos_ocr["local"]:
-                datos_ocr["local"] = f"Local {idx}"
-            if not datos_ocr["visitante"]:
-                datos_ocr["visitante"] = f"Visitante {idx}"
+            datos_ocr["local"] = local_manual or (datos_ocr["local"] or f"Local {idx}")
+            datos_ocr["visitante"] = vis_manual or (datos_ocr["visitante"] or f"Visitante {idx}")
+        else:
+            datos_ocr["local"] = local_manual or f"Local {idx}"
+            datos_ocr["visitante"] = vis_manual or f"Visitante {idx}"
 
         xg_l, xg_v = calcular_xg_moderado(
             gf_local_10=datos_ocr["gf_local"],
@@ -1790,20 +1805,34 @@ tab_lote, tab_simple = st.tabs(["📦 Lote de 10 partidos", "🎯 Partido único
 
 with tab_lote:
     st.markdown(
-        f"Sube hasta **{NUM_PARTIDOS_LOTE} capturas** (cada una con los equipos y sus últimos 10 partidos), "
+        f"Sube hasta **{NUM_PARTIDOS_LOTE} capturas** (o pon **Local** y **Visitante** a mano), "
         "rellena las cuotas **1X2** de Winamax (y opcionalmente `+2.5` / `-2.5`) y pulsa **Calcular todos los partidos**."
     )
 
     entradas_lote: list[dict] = []
     for i in range(1, NUM_PARTIDOS_LOTE + 1):
         with st.container(border=True):
-            c_img, c_1, c_x, c_2, c_o, c_u = st.columns([2.6, 1.0, 1.0, 1.0, 1.0, 1.0])
+            c_img, c_loc, c_vis = st.columns([2.4, 1.8, 1.8])
             with c_img:
                 arch_i = st.file_uploader(
                     f"Partido {i} (Captura)",
                     type=["png", "jpg", "jpeg", "webp"],
                     key=f"lote_img_{i}_{nonce}",
                 )
+            with c_loc:
+                loc_i = st.text_input(
+                    f"Local (P{i})",
+                    placeholder="Opcional (auto OCR)",
+                    key=f"lote_loc_{i}_{nonce}",
+                )
+            with c_vis:
+                vis_i = st.text_input(
+                    f"Visitante (P{i})",
+                    placeholder="Opcional (auto OCR)",
+                    key=f"lote_vis_{i}_{nonce}",
+                )
+
+            c_1, c_x, c_2, c_o, c_u = st.columns(5)
             with c_1:
                 c1_txt = st.text_input(
                     f"1 (P{i})", placeholder="1.90", key=f"lote_c1_{i}_{nonce}"
@@ -1828,6 +1857,8 @@ with tab_lote:
             entradas_lote.append(
                 {
                     "archivo": arch_i,
+                    "local_manual": loc_i,
+                    "vis_manual": vis_i,
                     "cuota_1": c1_txt,
                     "cuota_x": cx_txt,
                     "cuota_2": c2_txt,
