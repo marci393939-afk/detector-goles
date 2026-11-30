@@ -17,10 +17,10 @@ st.set_page_config(
 
 API_BASE_URL = "https://api.goal-api.com/v1"
 
-UMBRAL_XG_MIN_OVER_25_DEF = 2.65
-UMBRAL_XG_MAX_UNDER_25_DEF = 2.35
-PROB_MIN_SENAL_DEF = 55.0
-EV_MIN_SENAL_DEF = 0.02
+UMBRAL_XG_MIN_OVER_25_DEF = 2.55
+UMBRAL_XG_MAX_UNDER_25_DEF = 2.45
+PROB_MIN_SENAL_DEF = 50.0
+EV_MIN_SENAL_DEF = 0.0
 NUM_PARTIDOS_LOTE = 10
 
 FACTOR_PAIS_NORM = {
@@ -852,7 +852,7 @@ def main() -> None:
         )
         prob_min_input = st.number_input(
             "Probabilidad mínima señal (%)",
-            min_value=50.0,
+            min_value=45.0,
             max_value=85.0,
             step=1.0,
             value=PROB_MIN_SENAL_DEF,
