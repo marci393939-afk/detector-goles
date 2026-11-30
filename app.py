@@ -652,16 +652,8 @@ def calcular_probabilidades_goles(
     ev_over = ((prob_over_25 / 100.0) * cuota_over) - 1.0 if cuota_over else None
     ev_under = ((prob_under_25 / 100.0) * cuota_under) - 1.0 if cuota_under else None
 
-    valido_over = (
-        prob_over_25 >= prob_min_senal
-        and prob_over_25 > prob_under_25
-        and xg_total >= umbral_over
-    )
-    valido_under = (
-        prob_under_25 >= prob_min_senal
-        and prob_under_25 > prob_over_25
-        and xg_total <= umbral_under
-    )
+    valido_over = prob_over_25 >= prob_min_senal and prob_over_25 > prob_under_25
+    valido_under = prob_under_25 >= prob_min_senal and prob_under_25 > prob_over_25
 
     ok_cuota_over = (cuota_over is None) or (cuota_over <= cuota_max_senal)
     ok_cuota_under = (cuota_under is None) or (cuota_under <= cuota_max_senal)
