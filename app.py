@@ -17,8 +17,8 @@ st.set_page_config(
 
 API_BASE_URL = "https://api.goal-api.com/v1"
 
-UMBRAL_XG_MIN_OVER_25 = 3.00
-UMBRAL_XG_MAX_UNDER_25 = 2.00
+UMBRAL_XG_MIN_OVER_25_DEF = 3.00
+UMBRAL_XG_MAX_UNDER_25_DEF = 2.00
 NUM_PARTIDOS_LOTE = 10
 
 FACTOR_PAIS_NORM = {
@@ -698,6 +698,8 @@ def calcular_probabilidades_goles(
     xg_local: float,
     xg_visitante: float,
     cuota_empate: float | None = None,
+    umbral_over: float = UMBRAL_XG_MIN_OVER_25_DEF,
+    umbral_under: float = UMBRAL_XG_MAX_UNDER_25_DEF,
     max_goles: int = 8,
 ) -> dict:
     rho = _rho_ajustado_por_empate(cuota_empate)
@@ -730,9 +732,9 @@ def calcular_probabilidades_goles(
         prob_btts = min(100.0, (prob_btts / total_masa) * 100.0)
 
     xg_total = round(xg_local + xg_visitante, 2)
-    if xg_total >= UMBRAL_XG_MIN_OVER_25 and xg_total >= 3.0:
+    if xg_total >= max(3.0, umbral_over):
         senal = "SÍ APOSTAR +2.5 (mín. 3 goles)"
-    elif xg_total <= UMBRAL_XG_MAX_UNDER_25 and xg_total <= 2.5:
+    elif xg_total <= min(2.5, umbral_under):
         senal = "SÍ APOSTAR -2.5 (máx. 2 goles)"
     else:
         senal = "NO APOSTAR"
@@ -817,6 +819,20 @@ def main() -> None:
         st.header("Ajustes")
         pais_local_txt = st.text_input("País / Liga Local (opcional)", value="")
         pais_visitante_txt = st.text_input("País / Liga Visitante (opcional)", value="")
+        umbral_over_input = st.number_input(
+            "Umbral xG mínimo +2.5 (mín. 3 goles)",
+            min_value=2.50,
+            max_value=4.50,
+            step=0.05,
+            value=UMBRAL_XG_MIN_OVER_25_DEF,
+        )
+        umbral_under_input = st.number_input(
+            "Umbral xG máximo -2.5 (máx. 2 goles)",
+            min_value=1.00,
+            max_value=2.50,
+            step=0.05,
+            value=UMBRAL_XG_MAX_UNDER_25_DEF,
+        )
         if st.button("🧹 Limpiar todo", key="btn_limpiar_sidebar"):
             _limpiar_todo()
             st.rerun()
@@ -934,6 +950,8 @@ def main() -> None:
                 xg_local=xg_l,
                 xg_visitante=xg_v,
                 cuota_empate=cx,
+                umbral_over=float(umbral_over_input),
+                umbral_under=float(umbral_under_input),
             )
 
             ev_ov = f"{(((probs['prob_over_25'] / 100.0) * c_ov) - 1.0):+.3f}" if c_ov else "-"
