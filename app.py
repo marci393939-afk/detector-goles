@@ -10,7 +10,7 @@ import streamlit as st
 
 
 st.set_page_config(
-    page_title="Detector de Goles (+2.5 / -2.5)",
+    page_title="Detector de Goles (+2.5 / -2.5) - 10 Partidos",
     page_icon="⚽",
     layout="wide",
 )
@@ -178,26 +178,6 @@ PALABRAS_RUIDO = {
     "MÁS SELECCIONES",
 }
 
-VALORES_POR_DEFECTO = {
-    "pais_local_txt": "",
-    "pais_visitante_txt": "",
-    "gf_local_10": 1.40,
-    "gc_local_10": 1.25,
-    "gf_vis_10": 1.30,
-    "gc_vis_10": 1.25,
-    "pct_over_local_10": 50.0,
-    "pct_under_local_10": 50.0,
-    "pct_over_vis_10": 50.0,
-    "pct_under_vis_10": 50.0,
-    "goles_h2h_prom": 2.50,
-    "usar_h2h": False,
-    "cuota_over_25_txt": "",
-    "cuota_under_25_txt": "",
-    "cuota_empate_txt": "",
-    "api_info_msg": "",
-    "api_warn_msg": "",
-}
-
 
 def parsear_cuota(texto: str) -> float | None:
     if not texto or not texto.strip():
@@ -271,245 +251,6 @@ def api_get(endpoint: str, params_items: tuple[tuple[str, str], ...], api_key: s
     )
     resp.raise_for_status()
     return resp.json()
-
-
-def _extraer_lista_payload(data: dict) -> list[dict]:
-    if not isinstance(data, dict):
-        return []
-    for clave in ("data", "results", "response", "teams", "fixtures", "matches", "items"):
-        valor = data.get(clave)
-        if isinstance(valor, list):
-            return [item for item in valor if isinstance(item, dict)]
-        if isinstance(valor, dict):
-            for subclave in ("data", "results", "items", "matches", "fixtures", "teams"):
-                subvalor = valor.get(subclave)
-                if isinstance(subvalor, list):
-                    return [item for item in subvalor if isinstance(item, dict)]
-    return []
-
-
-def _normalizar_equipo_item(item: dict) -> dict:
-    base = item.get("team") if isinstance(item.get("team"), dict) else item
-    team_id = base.get("id") or item.get("id") or item.get("team_id")
-    nombre = base.get("name") or item.get("name") or item.get("team_name") or ""
-    pais = (
-        base.get("country")
-        or item.get("country")
-        or (base.get("country_name") if isinstance(base.get("country_name"), str) else "")
-        or ""
-    )
-    if isinstance(pais, dict):
-        pais = pais.get("name") or ""
-    return {
-        "id": team_id,
-        "name": str(nombre),
-        "country": str(pais),
-        "national": bool(base.get("national", False)),
-    }
-
-
-def _fecha_partido(fixture_item: dict) -> str:
-    for candidato in (
-        fixture_item.get("date"),
-        fixture_item.get("start_time"),
-        fixture_item.get("timestamp"),
-        fixture_item.get("fixture", {}).get("date")
-        if isinstance(fixture_item.get("fixture"), dict)
-        else "",
-    ):
-        if candidato is not None and str(candidato).strip():
-            return str(candidato)
-    return ""
-
-
-def _extraer_goles_partido(fixture_item: dict) -> tuple[int | None, int | None]:
-    goals = fixture_item.get("goals") if isinstance(fixture_item.get("goals"), dict) else {}
-    score = fixture_item.get("score") if isinstance(fixture_item.get("score"), dict) else {}
-
-    gh = goals.get("home") if goals.get("home") is not None else fixture_item.get("home_goals")
-    ga = goals.get("away") if goals.get("away") is not None else fixture_item.get("away_goals")
-
-    if (gh is None or ga is None) and isinstance(score.get("fulltime"), dict):
-        gh = gh if gh is not None else score["fulltime"].get("home")
-        ga = ga if ga is not None else score["fulltime"].get("away")
-
-    if (gh is None or ga is None) and isinstance(score, dict):
-        gh = gh if gh is not None else score.get("home")
-        ga = ga if ga is not None else score.get("away")
-
-    try:
-        return (int(gh), int(ga)) if gh is not None and ga is not None else (None, None)
-    except (ValueError, TypeError):
-        return None, None
-
-
-def _extraer_ids_equipos_partido(fixture_item: dict) -> tuple[int | None, int | None]:
-    teams = fixture_item.get("teams") if isinstance(fixture_item.get("teams"), dict) else {}
-    home_obj = teams.get("home") if isinstance(teams.get("home"), dict) else {}
-    away_obj = teams.get("away") if isinstance(teams.get("away"), dict) else {}
-
-    hid = home_obj.get("id") or fixture_item.get("home_team_id") or fixture_item.get("homeId")
-    aid = away_obj.get("id") or fixture_item.get("away_team_id") or fixture_item.get("awayId")
-
-    try:
-        return (int(hid) if hid is not None else None, int(aid) if aid is not None else None)
-    except (ValueError, TypeError):
-        return None, None
-
-
-def _consultar_teams_con_fallbacks(
-    nombre: str, api_key: str, pais_filtro: str | None = None
-) -> list[dict]:
-    candidatos: list[str] = []
-    for cand in (preparar_nombre_busqueda(nombre), nombre.strip()):
-        c_norm = normalizar_texto(cand)
-        if cand and all(normalizar_texto(x) != c_norm for x in candidatos):
-            candidatos.append(cand)
-
-    palabras = [p for p in re.findall(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+", nombre) if len(p) >= 3]
-    if len(palabras) >= 2:
-        sin_siglas = " ".join(
-            p for p in palabras if p.upper() not in {"CSD", "CD", "FC", "CF", "UD", "CA", "AC", "SC"}
-        )
-        if sin_siglas and all(
-            normalizar_texto(x) != normalizar_texto(sin_siglas) for x in candidatos
-        ):
-            candidatos.append(sin_siglas)
-
-    pais_limpio = (pais_filtro or "").strip()
-    usar_pais = bool(
-        pais_limpio and normalizar_texto(pais_limpio) not in {"otro", "otro / general", "general"}
-    )
-
-    for consulta in candidatos:
-        for param_nombre in ("search", "name"):
-            if usar_pais:
-                params: tuple[tuple[str, str], ...] = (
-                    (param_nombre, consulta),
-                    ("country", pais_limpio),
-                )
-                data = api_get("teams", params, api_key)
-                if data.get("errors"):
-                    raise RuntimeError(str(data["errors"]))
-                res = [_normalizar_equipo_item(x) for x in _extraer_lista_payload(data)]
-                res = [x for x in res if x.get("id") and x.get("name")]
-                if res:
-                    return res
-
-            data_sin_pais = api_get("teams", ((param_nombre, consulta),), api_key)
-            if data_sin_pais.get("errors"):
-                raise RuntimeError(str(data_sin_pais["errors"]))
-            res_sin_pais = [
-                _normalizar_equipo_item(x) for x in _extraer_lista_payload(data_sin_pais)
-            ]
-            res_sin_pais = [x for x in res_sin_pais if x.get("id") and x.get("name")]
-            if res_sin_pais:
-                return res_sin_pais
-
-    return []
-
-
-def buscar_equipo_api(nombre: str, api_key: str, pais_filtro: str | None = None) -> dict | None:
-    resultados = _consultar_teams_con_fallbacks(nombre, api_key, pais_filtro=pais_filtro)
-    if not resultados:
-        return None
-
-    objetivo = normalizar_texto(preparar_nombre_busqueda(nombre))
-    objetivo_raw = normalizar_texto(nombre)
-
-    for team in resultados:
-        nom_api = normalizar_texto(team.get("name", ""))
-        if nom_api in {objetivo, objetivo_raw}:
-            return team
-
-    for team in resultados:
-        if not team.get("national", False):
-            return team
-
-    return resultados[0]
-
-
-def obtener_promedios_10_api(team_id: int, api_key: str) -> dict | None:
-    data = api_get(f"teams/{team_id}/results", (("limit", "20"),), api_key)
-    errores = data.get("errors")
-    if errores:
-        raise RuntimeError(str(errores))
-
-    partidos = _extraer_lista_payload(data)
-    if not partidos:
-        return None
-
-    partidos_ordenados = sorted(partidos, key=_fecha_partido, reverse=True)[:10]
-
-    gf_total = 0
-    gc_total = 0
-    over_25_count = 0
-    validos = 0
-
-    for f in partidos_ordenados:
-        gh, ga = _extraer_goles_partido(f)
-        if gh is None or ga is None:
-            continue
-
-        if (gh + ga) > 2:
-            over_25_count += 1
-
-        home_id, away_id = _extraer_ids_equipos_partido(f)
-        if home_id == int(team_id):
-            gf_total += gh
-            gc_total += ga
-            validos += 1
-        elif away_id == int(team_id):
-            gf_total += ga
-            gc_total += gh
-            validos += 1
-        else:
-            gf_total += gh
-            gc_total += ga
-            validos += 1
-
-    if validos == 0:
-        return None
-
-    pct_over = round((over_25_count / validos) * 100.0, 1)
-    pct_under = round(100.0 - pct_over, 1)
-
-    return {
-        "partidos": validos,
-        "gf_prom": round(gf_total / validos, 2),
-        "gc_prom": round(gc_total / validos, 2),
-        "pct_over_25": pct_over,
-        "pct_under_25": pct_under,
-    }
-
-
-def obtener_h2h_api(team_local_id: int, team_vis_id: int, api_key: str) -> dict | None:
-    data = api_get(f"h2h/{team_local_id}/{team_vis_id}/direct", (), api_key)
-    errores = data.get("errors")
-    if errores:
-        return None
-
-    partidos = _extraer_lista_payload(data)
-    if not partidos:
-        return None
-
-    partidos_ordenados = sorted(partidos, key=_fecha_partido, reverse=True)[:6]
-
-    total_goles = 0
-    validos = 0
-    for f in partidos_ordenados:
-        gh, ga = _extraer_goles_partido(f)
-        if gh is not None and ga is not None:
-            total_goles += gh + ga
-            validos += 1
-
-    if validos == 0:
-        return None
-
-    return {
-        "partidos": validos,
-        "goles_prom": round(total_goles / validos, 2),
-    }
 
 
 def preparar_imagen_ocr(imagen: Image.Image) -> Image.Image:
@@ -608,7 +349,7 @@ def _extraer_parejas_de_texto(texto: str) -> list[tuple[int, int]]:
                     marcadores.append((goles_sueltos[0], goles_sueltos[1]))
                     goles_sueltos.clear()
 
-    return marcadores[:10]
+    return marcadores[:20]
 
 
 def _detectar_equipo_titulo_ocr(texto_ocr: str) -> str:
@@ -874,13 +615,12 @@ def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
 
 
 def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
+    """Extrae datos de una captura que contiene los equipos y sus últimos 10 partidos."""
     res = extraer_resultados_captura(texto_ocr, texto_franja)
     local_sug, vis_sug = sugerir_equipos_candidatos(texto_ocr)
     parejas = res.get("parejas", [])
 
     if parejas:
-        gf_l = round(sum(g1 for g1, _ in parejas) / len(parejas), 2)
-        gc_l = round(sum(g2 for _, g2 in parejas) / len(parejas), 2)
         if len(parejas) >= 12:
             mitad = len(parejas) // 2
             p_eq1 = parejas[:mitad]
@@ -892,6 +632,8 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
             pct_o_l = round(sum(1 for a, b in p_eq1 if a + b > 2) / len(p_eq1) * 100.0, 1)
             pct_o_v = round(sum(1 for a, b in p_eq2 if a + b > 2) / len(p_eq2) * 100.0, 1)
         else:
+            gf_l = res["gf_prom"] if res["gf_prom"] is not None else 1.40
+            gc_l = res["gc_prom"] if res["gc_prom"] is not None else 1.25
             gf_v = max(0.35, round(gc_l * 0.95 + 0.10, 2))
             gc_v = max(0.35, round(gf_l * 0.95 + 0.10, 2))
             pct_o_l = res["pct_over"] if res["pct_over"] is not None else 50.0
@@ -942,6 +684,8 @@ def calcular_xg_moderado(
     cuota_empate: float | None = None,
     pct_over_local: float | None = None,
     pct_over_vis: float | None = None,
+    cuota_local: float | None = None,
+    cuota_vis: float | None = None,
     peso_h2h: float = 0.12,
     factor_localia: float = 0.05,
 ) -> tuple[float, float]:
@@ -965,6 +709,16 @@ def calcular_xg_moderado(
         ajuste_tendencia = min(1.42, max(0.75, ajuste_tendencia))
         xg_local *= ajuste_tendencia
         xg_visitante *= ajuste_tendencia
+
+    if cuota_local and cuota_vis and cuota_local > 1.05 and cuota_vis > 1.05:
+        imp_l = 1.0 / cuota_local
+        imp_v = 1.0 / cuota_vis
+        if (imp_l + imp_v) > 0:
+            ratio_1x2 = imp_l / (imp_l + imp_v)
+            sesgo = 1.0 + ((ratio_1x2 - 0.50) * 0.22)
+            sesgo = min(1.12, max(0.88, sesgo))
+            xg_local *= sesgo
+            xg_visitante *= (2.0 - sesgo)
 
     if min(gc_l, gc_v) < 0.80:
         xg_local *= 0.97
@@ -1061,35 +815,11 @@ def calcular_probabilidades_goles(
     }
 
 
-def _inicializar_estado() -> None:
-    for clave, valor in VALORES_POR_DEFECTO.items():
-        if clave not in st.session_state:
-            st.session_state[clave] = valor
-
-
-def main() -> None:
-    _inicializar_estado()
-    st.title("⚽ Detector de Goles (+2.5 / -2.5)")
-    st.caption("Análisis de lote de hasta 10 equipos con cuota X y cuotas +/- 2.5.")
-
-    with st.sidebar:
-        st.header("Configuración")
-        api_key_input = st.text_input("API Key (opcional)", type="password")
-        api_key = obtener_api_key(api_key_input)
-
-        st.subheader("Cuotas del Partido")
-        cuota_empate_txt = st.text_input("Cuota Empate (X)", key="cuota_empate_txt")
-        cuota_over_25_txt = st.text_input("Cuota Over +2.5", key="cuota_over_25_txt")
-        cuota_under_25_txt = st.text_input("Cuota Under -2.5", key="cuota_under_25_txt")
-
-        st.subheader("Países / Ligas")
-        pais_local_txt = st.text_input("País / Liga Local", key="pais_local_txt")
-        pais_visitante_txt = st.text_input("País / Liga Visitante", key="pais_visitante_txt")
-
-    st.subheader(f"Lote de hasta {NUM_PARTIDOS_LOTE} equipos / partidos")
-    filas_iniciales = [
+def _crear_partidos_vacios(cantidad: int = NUM_PARTIDOS_LOTE) -> list[dict]:
+    return [
         {
             "Partido": f"Partido {i + 1}",
+            "Captura": "",
             "Local": "",
             "Visitante": "",
             "GF_L": 1.40,
@@ -1098,122 +828,148 @@ def main() -> None:
             "GC_V": 1.25,
             "Over_L_%": 50.0,
             "Over_V_%": 50.0,
-            "H2H": 2.50,
-            "Cuota_X": cuota_empate_txt,
-            "Cuota_+2.5": cuota_over_25_txt,
-            "Cuota_-2.5": cuota_under_25_txt,
+            "Cuota_1": "",
+            "Cuota_X": "",
+            "Cuota_2": "",
+            "Marcadores_OCR": "",
         }
-        for i in range(NUM_PARTIDOS_LOTE)
+        for i in range(cantidad)
     ]
 
-    df_lote = st.data_editor(
-        filas_iniciales,
-        num_rows="fixed",
-        use_container_width=True,
-        key="tabla_lote_10",
+
+def _inicializar_estado() -> None:
+    if "partidos_10" not in st.session_state:
+        st.session_state["partidos_10"] = _crear_partidos_vacios(NUM_PARTIDOS_LOTE)
+    if "resultados_10_calculados" not in st.session_state:
+        st.session_state["resultados_10_calculados"] = []
+
+
+def main() -> None:
+    _inicializar_estado()
+    st.title("⚽ Detector de Goles (+2.5 / -2.5) — Lote de 10 Partidos")
+    st.caption(
+        "Sube hasta 10 capturas (1 por partido con los últimos 10 partidos de cada equipo), "
+        "rellena las cuotas 1X2 de Winamax y pulsa el botón para calcular todos los partidos."
     )
 
-    with st.expander("📷 Cargar captura por OCR"):
-        archivo_img = st.file_uploader("Sube captura de resultados", type=["png", "jpg", "jpeg", "webp"])
-        if archivo_img is not None:
-            img_bytes = archivo_img.getvalue()
-            if st.button("Procesar captura OCR"):
+    with st.sidebar:
+        st.header("Ajustes Generales")
+        pais_local_txt = st.text_input("País / Liga Local (opcional)", value="")
+        pais_visitante_txt = st.text_input("País / Liga Visitante (opcional)", value="")
+        if st.button("🧹 Limpiar los 10 partidos"):
+            st.session_state["partidos_10"] = _crear_partidos_vacios(NUM_PARTIDOS_LOTE)
+            st.session_state["resultados_10_calculados"] = []
+            st.rerun()
+
+    st.subheader("1. Subir las 10 capturas (una por partido)")
+    capturas = st.file_uploader(
+        "Selecciona hasta 10 capturas de pantalla",
+        type=["png", "jpg", "jpeg", "webp"],
+        accept_multiple_files=True,
+        key="uploader_10_capturas",
+    )
+
+    if capturas:
+        if len(capturas) > NUM_PARTIDOS_LOTE:
+            st.warning(f"Has subido {len(capturas)} capturas; se procesarán las primeras {NUM_PARTIDOS_LOTE}.")
+        if st.button("📷 Leer las capturas con OCR"):
+            partidos_actualizados = list(st.session_state["partidos_10"])
+            for idx, archivo in enumerate(capturas[:NUM_PARTIDOS_LOTE]):
+                img_bytes = archivo.getvalue()
                 texto_ocr = ejecutar_ocr_bytes(img_bytes)
                 texto_franja = ejecutar_ocr_franja_marcadores(img_bytes)
-                datos_ocr = extraer_datos_captura_lote(texto_ocr, texto_franja)
-                st.session_state["gf_local_10"] = datos_ocr["gf_local"]
-                st.session_state["gc_local_10"] = datos_ocr["gc_local"]
-                st.session_state["gf_vis_10"] = datos_ocr["gf_vis"]
-                st.session_state["gc_vis_10"] = datos_ocr["gc_vis"]
-                st.session_state["pct_over_local_10"] = datos_ocr["pct_over_local"]
-                st.session_state["pct_over_vis_10"] = datos_ocr["pct_over_vis"]
-                st.success(f"Marcadores detectados: {datos_ocr['total_marcadores']}")
-                st.rerun()
+                datos = extraer_datos_captura_lote(texto_ocr, texto_franja)
 
-    resultados_lote = []
-    for fila in df_lote:
-        loc = str(fila.get("Local") or "").strip()
-        vis = str(fila.get("Visitante") or "").strip()
-        gf_l = float(fila.get("GF_L") or 1.40)
-        gc_l = float(fila.get("GC_L") or 1.25)
-        gf_v = float(fila.get("GF_V") or 1.30)
-        gc_v = float(fila.get("GC_V") or 1.25)
-        ov_l = float(fila.get("Over_L_%") or 50.0)
-        ov_v = float(fila.get("Over_V_%") or 50.0)
-        h2h_val = float(fila.get("H2H") or 0.0)
+                fila = partidos_actualizados[idx]
+                fila["Captura"] = archivo.name
+                if datos["local"]:
+                    fila["Local"] = datos["local"]
+                if datos["visitante"]:
+                    fila["Visitante"] = datos["visitante"]
+                fila["GF_L"] = datos["gf_local"]
+                fila["GC_L"] = datos["gc_local"]
+                fila["GF_V"] = datos["gf_vis"]
+                fila["GC_V"] = datos["gc_vis"]
+                fila["Over_L_%"] = datos["pct_over_local"]
+                fila["Over_V_%"] = datos["pct_over_vis"]
+                fila["Marcadores_OCR"] = ", ".join(datos["marcadores"][:10])
 
-        c_x = parsear_cuota(str(fila.get("Cuota_X") or cuota_empate_txt))
-        c_ov = parsear_cuota(str(fila.get("Cuota_+2.5") or cuota_over_25_txt))
-        c_un = parsear_cuota(str(fila.get("Cuota_-2.5") or cuota_under_25_txt))
+            st.session_state["partidos_10"] = partidos_actualizados
+            st.success(f"Se procesaron {min(len(capturas), NUM_PARTIDOS_LOTE)} capturas en los partidos.")
+            st.rerun()
 
-        if not loc and not vis and fila.get("Partido") != "Partido 1":
-            continue
+    st.subheader("2. Datos de los 10 partidos y cuotas Winamax 1X2")
+    df_editado = st.data_editor(
+        st.session_state["partidos_10"],
+        num_rows="fixed",
+        use_container_width=True,
+        key="editor_10_partidos_winamax",
+    )
 
-        xg_l, xg_v = calcular_xg_moderado(
-            gf_local_10=gf_l,
-            gc_local_10=gc_l,
-            gf_vis_10=gf_v,
-            gc_vis_10=gc_v,
-            goles_h2h_prom=h2h_val if h2h_val > 0 else None,
-            pais_local=pais_local_txt,
-            pais_visitante=pais_visitante_txt,
-            cuota_empate=c_x,
-            pct_over_local=ov_l,
-            pct_over_vis=ov_v,
-        )
-        probs = calcular_probabilidades_goles(
-            xg_local=xg_l,
-            xg_visitante=xg_v,
-            cuota_empate=c_x,
-        )
+    st.subheader("3. Calcular todos los partidos")
+    if st.button("🚀 Calcular todos los partidos", type="primary"):
+        st.session_state["partidos_10"] = df_editado
+        calculos = []
 
-        ev_ov = round(((probs["prob_over_25"] / 100.0) * c_ov) - 1.0, 3) if c_ov else None
-        ev_un = round(((probs["prob_under_25"] / 100.0) * c_un) - 1.0, 3) if c_un else None
-
-        resultados_lote.append(
-            {
-                "Partido": fila.get("Partido"),
-                "Cruce": f"{loc or 'Local'} vs {vis or 'Visitante'}",
-                "xG_Total": probs["xg_total"],
-                "Prob_+2.5_%": probs["prob_over_25"],
-                "Prob_-2.5_%": probs["prob_under_25"],
-                "Cuota_X": c_x,
-                "EV_+2.5": ev_ov,
-                "EV_-2.5": ev_un,
-                "Señal": probs["senal"],
-                "Top_Marcadores": ", ".join(f"{m['marcador']} ({m['prob']}%)" for m in probs["top_marcadores"][:3]),
-            }
-        )
-
-    st.subheader("Resultados del Lote")
-    st.dataframe(resultados_lote, use_container_width=True, hide_index=True)
-
-    if api_key and st.button("🔄 Actualizar datos en API para equipos cargados"):
-        for fila in df_lote:
+        for fila in df_editado:
             loc = str(fila.get("Local") or "").strip()
             vis = str(fila.get("Visitante") or "").strip()
-            if loc:
-                try:
-                    t_loc = buscar_equipo_api(loc, api_key, pais_local_txt or None)
-                    if t_loc and t_loc.get("id"):
-                        res_loc = obtener_promedios_10_api(int(t_loc["id"]), api_key)
-                        if res_loc:
-                            fila["GF_L"] = res_loc["gf_prom"]
-                            fila["GC_L"] = res_loc["gc_prom"]
-                            fila["Over_L_%"] = res_loc["pct_over_25"]
-                except Exception:
-                    pass
-            if vis:
-                try:
-                    t_vis = buscar_equipo_api(vis, api_key, pais_visitante_txt or None)
-                    if t_vis and t_vis.get("id"):
-                        res_vis = obtener_promedios_10_api(int(t_vis["id"]), api_key)
-                        if res_vis:
-                            fila["GF_V"] = res_vis["gf_prom"]
-                            fila["GC_V"] = res_vis["gc_prom"]
-                            fila["Over_V_%"] = res_vis["pct_over_25"]
-                except Exception:
-                    pass
+
+            c1 = parsear_cuota(str(fila.get("Cuota_1") or ""))
+            cx = parsear_cuota(str(fila.get("Cuota_X") or ""))
+            c2 = parsear_cuota(str(fila.get("Cuota_2") or ""))
+
+            gf_l = float(fila.get("GF_L") or 1.40)
+            gc_l = float(fila.get("GC_L") or 1.25)
+            gf_v = float(fila.get("GF_V") or 1.30)
+            gc_v = float(fila.get("GC_V") or 1.25)
+            ov_l = float(fila.get("Over_L_%") or 50.0)
+            ov_v = float(fila.get("Over_V_%") or 50.0)
+
+            xg_l, xg_v = calcular_xg_moderado(
+                gf_local_10=gf_l,
+                gc_local_10=gc_l,
+                gf_vis_10=gf_v,
+                gc_vis_10=gc_v,
+                pais_local=pais_local_txt,
+                pais_visitante=pais_visitante_txt,
+                cuota_empate=cx,
+                pct_over_local=ov_l,
+                pct_over_vis=ov_v,
+                cuota_local=c1,
+                cuota_vis=c2,
+            )
+            probs = calcular_probabilidades_goles(
+                xg_local=xg_l,
+                xg_visitante=xg_v,
+                cuota_empate=cx,
+            )
+
+            calculos.append(
+                {
+                    "Partido": fila.get("Partido"),
+                    "Captura": fila.get("Captura") or "-",
+                    "Cruce": f"{loc or 'Local'} vs {vis or 'Visitante'}",
+                    "1X2 Winamax": f"{c1 or '-'} / {cx or '-'} / {c2 or '-'}",
+                    "xG (L / V)": f"{xg_l:.2f} / {xg_v:.2f}",
+                    "xG Total": probs["xg_total"],
+                    "Prob +2.5": f"{probs['prob_over_25']:.1f}%",
+                    "Prob -2.5": f"{probs['prob_under_25']:.1f}%",
+                    "Señal": probs["senal"],
+                    "Top Marcadores": ", ".join(
+                        f"{m['marcador']} ({m['prob']}%)" for m in probs["top_marcadores"][:3]
+                    ),
+                }
+            )
+
+        st.session_state["resultados_10_calculados"] = calculos
+
+    if st.session_state["resultados_10_calculados"]:
+        st.dataframe(
+            st.session_state["resultados_10_calculados"],
+            use_container_width=True,
+            hide_index=True,
+        )
 
 
 if __name__ == "__main__":
