@@ -191,6 +191,11 @@ PALABRAS_RUIDO = {
     "GLINMOS",
     "MUSEIIC",
     "MUNA",
+    "ONT",
+    "ARO",
+    "MESTER",
+    "PACETSBS",
+    "AACTIOOS",
 }
 
 VALORES_POR_DEFECTO = {
@@ -801,13 +806,18 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
 
 def _es_token_basura_ocr(token: str) -> bool:
     limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", "", token)
-    if len(limpio) < 2:
+    bajo = normalizar_texto(limpio)
+    if len(bajo) < 2:
         return True
-    if len(set(limpio.lower())) == 1:
+    if bajo.upper() in PALABRAS_RUIDO:
         return True
-    if len(limpio) <= 6 and re.search(r"[A-Z]{2,}[a-z]+[A-Z]|[a-z]+[A-Z]{2,}", limpio):
+    if len(set(bajo)) == 1:
         return True
-    if re.search(r"(?:IC|II|MM|NN|SS|TT|OO|AA|EE|UU)[A-Z]{2,}", limpio):
+    if len(bajo) <= 6 and re.search(r"[A-Z]{2,}[a-z]+[A-Z]|[a-z]+[A-Z]{2,}", limpio):
+        return True
+    if re.search(r"(?:aa|ee|ii|oo|uu|bs|ts|ck|xz|zq)", bajo):
+        return True
+    if len(bajo) >= 7 and not re.search(r"[aeiou]", bajo):
         return True
     return False
 
@@ -821,9 +831,9 @@ def _es_nombre_equipo_valido(nombre: str) -> bool:
     palabras = limpio.split()
     if not palabras or len(palabras) > 3:
         return False
-    if len(palabras) == 1 and len(palabras[0]) <= 2:
+    if len(palabras) == 1 and len(palabras[0]) <= 3:
         return False
-    if all(len(p) <= 2 for p in palabras):
+    if all(len(p) <= 3 for p in palabras):
         return False
     if normalizar_texto(limpio) in {"casa", "fuera", "local", "visitante"}:
         return False
@@ -832,7 +842,7 @@ def _es_nombre_equipo_valido(nombre: str) -> bool:
         return False
     if any(_es_token_basura_ocr(p) for p in palabras):
         return False
-    if sum(c.isalpha() for c in limpio) < 3:
+    if sum(c.isalpha() for c in limpio) < 4:
         return False
     return True
 
@@ -867,7 +877,7 @@ def limpiar_lineas_ocr(texto_ocr: str) -> list[str]:
             continue
 
         letras = sum(c.isalpha() for c in limpia)
-        if letras < 3:
+        if letras < 4:
             continue
 
         lineas_limpias.append(limpia)
@@ -1073,8 +1083,8 @@ def calcular_xg_moderado(
         imp_u = 1.0 / cuota_under_25
         if (imp_o + imp_u) > 0:
             prob_o_mercado = imp_o / (imp_o + imp_u)
-            if prob_o_mercado < 0.48:
-                f_under = max(0.76, 0.88 - ((0.48 - prob_o_mercado) * 0.50))
+            if prob_o_mercado < 0.50:
+                f_under = max(0.74, 0.87 - ((0.50 - prob_o_mercado) * 0.55))
                 xg_local *= f_under
                 xg_visitante *= f_under
             elif prob_o_mercado > 0.55:
