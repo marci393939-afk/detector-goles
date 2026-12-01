@@ -1105,6 +1105,13 @@ def calcular_xg_moderado(
     gf_v = min(max(gf_vis_10, 0.25), 2.50)
     gc_v = min(max(gc_vis_10, 0.25), 2.50)
 
+    sin_datos_ocr_reales = (
+        pct_over_local is not None
+        and pct_over_vis is not None
+        and abs(pct_over_local - 50.0) < 0.01
+        and abs(pct_over_vis - 50.0) < 0.01
+    )
+
     xg_local = ((gf_l + gc_v) / 2.0) * (1.0 + factor_localia)
     xg_visitante = ((gf_v + gc_l) / 2.0) * (1.0 - factor_localia)
 
@@ -1114,7 +1121,7 @@ def calcular_xg_moderado(
     xg_local *= fac_pais_medio
     xg_visitante *= fac_pais_medio
 
-    if pct_over_local is not None and pct_over_vis is not None:
+    if pct_over_local is not None and pct_over_vis is not None and not sin_datos_ocr_reales:
         pct_medio_over = (pct_over_local + pct_over_vis) / 2.0
         ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.35
         ajuste_tendencia = min(1.14, max(0.86, ajuste_tendencia))
@@ -1126,22 +1133,30 @@ def calcular_xg_moderado(
         imp_v = 1.0 / cuota_vis
         if (imp_l + imp_v) > 0:
             ratio_1x2 = imp_l / (imp_l + imp_v)
-            sesgo = 1.0 + ((ratio_1x2 - 0.50) * 0.28)
-            sesgo = min(1.14, max(0.86, sesgo))
+            intensidad_1x2 = 0.55 if sin_datos_ocr_reales else 0.32
+            sesgo = 1.0 + ((ratio_1x2 - 0.50) * intensidad_1x2)
+            sesgo = min(1.24, max(0.76, sesgo))
             xg_local *= sesgo
             xg_visitante *= (2.0 - sesgo)
+
+            if sin_datos_ocr_reales:
+                desequilibrio = abs(ratio_1x2 - 0.50) * 2.0
+                if desequilibrio >= 0.45:
+                    f_fav = min(1.14, 1.0 + ((desequilibrio - 0.45) * 0.25))
+                    xg_local *= f_fav
+                    xg_visitante *= f_fav
 
     if cuota_over_25 and cuota_under_25 and cuota_over_25 > 1.05 and cuota_under_25 > 1.05:
         imp_o = 1.0 / cuota_over_25
         imp_u = 1.0 / cuota_under_25
         if (imp_o + imp_u) > 0:
             prob_o_mercado = imp_o / (imp_o + imp_u)
-            if prob_o_mercado < 0.50:
-                f_under = max(0.70, 0.84 - ((0.50 - prob_o_mercado) * 0.65))
+            if prob_o_mercado < 0.48:
+                f_under = max(0.72, 0.86 - ((0.48 - prob_o_mercado) * 0.60))
                 xg_local *= f_under
                 xg_visitante *= f_under
-            elif prob_o_mercado > 0.55:
-                f_over = min(1.12, 1.0 + ((prob_o_mercado - 0.55) * 0.40))
+            elif prob_o_mercado > 0.56:
+                f_over = min(1.14, 1.0 + ((prob_o_mercado - 0.56) * 0.45))
                 xg_local *= f_over
                 xg_visitante *= f_over
 
@@ -1297,6 +1312,20 @@ def top_3_resultados_exactos(
     return top_3
 
 
+def _prob_referencia_sin_margen(
+    cuota_objetivo: float | None, cuota_opuesta: float | None
+) -> float | None:
+    if not cuota_objetivo or cuota_objetivo <= 1.0:
+        return None
+    imp_obj = 1.0 / cuota_objetivo
+    if cuota_opuesta and cuota_opuesta > 1.0:
+        imp_op = 1.0 / cuota_opuesta
+        suma_imp = imp_obj + imp_op
+        if suma_imp > 0:
+            return imp_obj / suma_imp
+    return imp_obj
+
+
 def _motivo_fallo_filtro(
     edge: float,
     min_edge: float,
@@ -1313,7 +1342,7 @@ def _motivo_fallo_filtro(
     if mercado == "-2.5 goles" and xg_total > UMBRAL_XG_MAX_UNDER_25:
         fallos.append(f"xG {xg_total:.2f} > {UMBRAL_XG_MAX_UNDER_25:.2f} (pide ≤2 goles)")
     if edge < min_edge:
-        fallos.append(f"ventaja {edge * 100:+.1f}% < {min_edge * 100:.1f}%")
+        fallos.append(f"ventaja real {edge * 100:+.1f}% < {min_edge * 100:.1f}%")
     if prob < min_prob:
         fallos.append(f"prob. {prob * 100:.1f}% < {min_prob * 100:.1f}%")
     if cuota < min_cuota:
@@ -1344,7 +1373,8 @@ def evaluar_entrada_25(
 
     if cuota_over_25 and cuota_over_25 > 1.0:
         imp_over = 1.0 / cuota_over_25
-        edge_over = p_over - imp_over
+        ref_over = _prob_referencia_sin_margen(cuota_over_25, cuota_under_25) or imp_over
+        edge_over = p_over - ref_over
         ev_over = (p_over * cuota_over_25) - 1.0
         cumple_volumen_over = xg_total >= UMBRAL_XG_MIN_OVER_25
         pasa_over = (
@@ -1368,8 +1398,9 @@ def evaluar_entrada_25(
                 "Mercado": "+2.5 goles",
                 "Cuota": f"{cuota_over_25:.2f}",
                 "Prob. modelo": f"{p_over * 100:.1f}%",
+                "Prob. sin margen": f"{ref_over * 100:.1f}%",
                 "Prob. implícita": f"{imp_over * 100:.1f}%",
-                "Ventaja": f"{edge_over * 100:+.1f}%",
+                "Ventaja real": f"{edge_over * 100:+.1f}%",
                 "Filtro": "OK" if pasa_over else f"No ({motivo_o})",
             }
         )
@@ -1379,7 +1410,7 @@ def evaluar_entrada_25(
                     "mercado": "+2.5 goles",
                     "cuota": cuota_over_25,
                     "prob_modelo": round(p_over * 100, 1),
-                    "prob_implicita": round(imp_over * 100, 1),
+                    "prob_implicita": round(ref_over * 100, 1),
                     "edge": round(edge_over * 100, 1),
                     "ev": round(ev_over, 3),
                 }
@@ -1387,7 +1418,8 @@ def evaluar_entrada_25(
 
     if cuota_under_25 and cuota_under_25 > 1.0:
         imp_under = 1.0 / cuota_under_25
-        edge_under = p_under - imp_under
+        ref_under = _prob_referencia_sin_margen(cuota_under_25, cuota_over_25) or imp_under
+        edge_under = p_under - ref_under
         ev_under = (p_under * cuota_under_25) - 1.0
         cumple_volumen_under = xg_total <= UMBRAL_XG_MAX_UNDER_25
         pasa_under = (
@@ -1411,8 +1443,9 @@ def evaluar_entrada_25(
                 "Mercado": "-2.5 goles",
                 "Cuota": f"{cuota_under_25:.2f}",
                 "Prob. modelo": f"{p_under * 100:.1f}%",
+                "Prob. sin margen": f"{ref_under * 100:.1f}%",
                 "Prob. implícita": f"{imp_under * 100:.1f}%",
-                "Ventaja": f"{edge_under * 100:+.1f}%",
+                "Ventaja real": f"{edge_under * 100:+.1f}%",
                 "Filtro": "OK" if pasa_under else f"No ({motivo_u})",
             }
         )
@@ -1422,7 +1455,7 @@ def evaluar_entrada_25(
                     "mercado": "-2.5 goles",
                     "cuota": cuota_under_25,
                     "prob_modelo": round(p_under * 100, 1),
-                    "prob_implicita": round(imp_under * 100, 1),
+                    "prob_implicita": round(ref_under * 100, 1),
                     "edge": round(edge_under * 100, 1),
                     "ev": round(ev_under, 3),
                 }
@@ -1436,8 +1469,9 @@ def evaluar_entrada_25(
                 "Mercado": "Empate (X ref.)",
                 "Cuota": f"{cuota_empate:.2f}",
                 "Prob. modelo": f"{p_empate * 100:.1f}%",
+                "Prob. sin margen": f"{imp_empate * 100:.1f}%",
                 "Prob. implícita": f"{imp_empate * 100:.1f}%",
-                "Ventaja": f"{edge_empate * 100:+.1f}%",
+                "Ventaja real": f"{edge_empate * 100:+.1f}%",
                 "Filtro": "Ref.",
             }
         )
@@ -1508,7 +1542,7 @@ def renderizar_resultado_rapido(
     if resultado["decision"] == "APOSTAR":
         st.success(
             f"### ✅ APOSTAR → {resultado['mercado'].upper()} @ `{resultado['cuota']:.2f}`  "
-            f"| Ventaja `+{resultado['edge']:.1f}%` · EV `{resultado['ev']:+.3f}`"
+            f"| Ventaja real `+{resultado['edge']:.1f}%` · EV `{resultado['ev']:+.3f}`"
         )
     else:
         st.warning(f"### ⛔ NO APOSTAR — {resultado['motivo']}")
