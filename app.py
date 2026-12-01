@@ -573,8 +573,8 @@ def preparar_imagen_ocr(imagen: Image.Image) -> Image.Image:
 def recortar_franja_marcadores(imagen: Image.Image) -> Image.Image:
     img = imagen.convert("RGB")
     w, h = img.size
-    left = int(w * 0.68)
-    top = int(h * 0.05)
+    left = int(w * 0.58)
+    top = int(h * 0.03)
     recorte = img.crop((left, top, w, h))
     rw, rh = recorte.size
     if max(rw, rh) < 1800:
@@ -659,7 +659,8 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
     if not texto or not texto.strip():
         return []
 
-    marcadores: list[tuple[int, int]] = []
+    marcadores_directos: list[tuple[int, int]] = []
+    digitos_apilados: list[int] = []
 
     for linea in texto.splitlines():
         l_limpia = linea.strip()
@@ -669,23 +670,50 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
         parejas = list(
             re.finditer(r"(?<![.,\d])(\d)\s*[-–:]\s*(\d)(?![.,\d])", l_limpia)
         )
-        for m in parejas:
-            g1, g2 = int(m.group(1)), int(m.group(2))
-            if 0 <= g1 <= 6 and 0 <= g2 <= 6:
-                marcadores.append((g1, g2))
+        if parejas:
+            for m in parejas:
+                g1, g2 = int(m.group(1)), int(m.group(2))
+                if 0 <= g1 <= 6 and 0 <= g2 <= 6:
+                    marcadores_directos.append((g1, g2))
+            continue
 
-    return marcadores[:limite] if limite > 0 else marcadores
+        sin_competicion = re.sub(
+            r"\b(?:2D|1D|3D|SL|CUP|AC|U19|U21)\b", " ", l_limpia, flags=re.IGNORECASE
+        )
+        tokens_num = re.findall(r"(?<![.,\d])\d(?![.,\d])", sin_competicion)
+        for tok in tokens_num:
+            val = int(tok)
+            if 0 <= val <= 6:
+                digitos_apilados.append(val)
+
+    if marcadores_directos:
+        return marcadores_directos[:limite] if limite > 0 else marcadores_directos
+
+    parejas_apiladas: list[tuple[int, int]] = []
+    for idx in range(0, len(digitos_apilados) - 1, 2):
+        parejas_apiladas.append((digitos_apilados[idx], digitos_apilados[idx + 1]))
+
+    return parejas_apiladas[:limite] if limite > 0 else parejas_apiladas
+
+
+def _detectar_equipos_bloques_ultimos_partidos(texto_ocr: str) -> list[str]:
+    encontrados: list[str] = []
+    for linea in texto_ocr.splitlines():
+        m = re.search(
+            r"ultimos partidos:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE
+        )
+        if m:
+            limpio = re.sub(r"[^a-zø0-9\s]", " ", m.group(1)).strip()
+            limpio = re.sub(r"\s+", " ", limpio)
+            candidato = limpio.title()
+            if _es_nombre_equipo_valido(candidato) and candidato not in encontrados:
+                encontrados.append(candidato)
+    return encontrados
 
 
 def _detectar_equipo_titulo_ocr(texto_ocr: str) -> str:
-    for linea in texto_ocr.splitlines():
-        m = re.search(r"ultimos partidos:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE)
-        if m:
-            limpio = re.sub(r"[^a-z0-9\s]", " ", m.group(1)).strip()
-            limpio = re.sub(r"\s+", " ", limpio)
-            if _es_nombre_equipo_valido(limpio.title()):
-                return limpio
-    return ""
+    bloques = _detectar_equipos_bloques_ultimos_partidos(texto_ocr)
+    return bloques[0].lower() if bloques else ""
 
 
 def _estimar_gf_gc_por_posicion(
@@ -697,7 +725,7 @@ def _estimar_gf_gc_por_posicion(
     equipo_obj = _detectar_equipo_titulo_ocr(texto_ocr)
     tokens_obj = [
         t
-        for t in re.findall(r"[a-z]{3,}", equipo_obj)
+        for t in re.findall(r"[a-zø]{3,}", equipo_obj)
         if t not in {"fc", "cd", "csd", "cf", "ud", "atl", "ind"}
     ]
     if not tokens_obj:
@@ -851,7 +879,7 @@ def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
 
 
 def _es_token_basura_ocr(token: str) -> bool:
-    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", "", token)
+    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜØÑáéíóúüøñ]", "", token)
     bajo = normalizar_texto(limpio)
     if len(bajo) < 3:
         return True
@@ -866,7 +894,7 @@ def _es_token_basura_ocr(token: str) -> bool:
         bajo,
     ):
         return True
-    if len(bajo) >= 5 and not re.search(r"[aeiou]", bajo):
+    if len(bajo) >= 5 and not re.search(r"[aeiouø]", bajo):
         return True
     return False
 
@@ -874,7 +902,7 @@ def _es_token_basura_ocr(token: str) -> bool:
 def _es_nombre_equipo_valido(nombre: str) -> bool:
     if any(ch in nombre for ch in (":", "/", "\\", "#", "!", "?", "@", "$", "%", "&", "*")):
         return False
-    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.]", "", nombre).strip()
+    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜØÑáéíóúüøñ0-9\s.]", "", nombre).strip()
     if len(limpio) < 4 or len(limpio) > 26:
         return False
     palabras = limpio.split()
@@ -956,7 +984,10 @@ def _extraer_equipos_de_linea(linea: str) -> list[str]:
 
 
 def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
-    titulo_eq = _detectar_equipo_titulo_ocr(texto_ocr)
+    bloques_eq = _detectar_equipos_bloques_ultimos_partidos(texto_ocr)
+    if len(bloques_eq) >= 2:
+        return bloques_eq[0], bloques_eq[1]
+
     lineas = limpiar_lineas_ocr(texto_ocr)
     candidatos_cruce: list[str] = []
     equipos: list[str] = []
@@ -986,8 +1017,8 @@ def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
     if len(equipos) >= 2:
         return equipos[0], equipos[1]
 
-    if titulo_eq:
-        return "Local", titulo_eq.title()
+    if bloques_eq:
+        return bloques_eq[0], "Visitante"
 
     return "", ""
 
@@ -997,14 +1028,19 @@ def _dividir_texto_por_bloques_ultimos_partidos(texto_ocr: str) -> tuple[str, st
     idx_sep = None
     nombre_abajo = ""
     for idx, linea in enumerate(lineas):
-        m = re.search(r"ultimos partidos:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE)
+        m = re.search(
+            r"ultimos partidos:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE
+        )
         if m:
-            idx_sep = idx
-            limpio = re.sub(r"[^a-z0-9\s]", " ", m.group(1)).strip()
-            candidato = re.sub(r"\s+", " ", limpio).title()
-            if _es_nombre_equipo_valido(candidato):
-                nombre_abajo = candidato
-            break
+            if idx_sep is None:
+                idx_sep = idx
+            else:
+                limpio = re.sub(r"[^a-zø0-9\s]", " ", m.group(1)).strip()
+                candidato = re.sub(r"\s+", " ", limpio).title()
+                if _es_nombre_equipo_valido(candidato):
+                    nombre_abajo = candidato
+                    idx_sep = idx
+                    break
 
     if idx_sep is None:
         return texto_ocr, "", ""
