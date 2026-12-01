@@ -667,6 +667,9 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
         if not l_limpia or _linea_es_fecha_o_hora(l_limpia):
             continue
 
+        if re.search(r"[$¢€£¥©®™°|{}~<>\\#_*=]", l_limpia):
+            continue
+
         parejas = list(
             re.finditer(r"(?<![.,\d])(\d)\s*[-–:]\s*(\d)(?![.,\d])", l_limpia)
         )
@@ -681,6 +684,9 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
             r"\b(?:2D|1D|3D|SL|CUP|AC|U19|U21)\b", " ", l_limpia, flags=re.IGNORECASE
         )
         tokens_num = re.findall(r"(?<![.,\d])\d(?![.,\d])", sin_competicion)
+        if len(tokens_num) > 4:
+            continue
+
         for tok in tokens_num:
             val = int(tok)
             if 0 <= val <= 6:
@@ -1057,34 +1063,37 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
     if eq_abajo_titulo and (not vis_sug or vis_sug == "Visitante"):
         vis_sug = eq_abajo_titulo
 
-    parejas_total = _extraer_parejas_de_texto(texto_franja, limite=20)
-    if len(parejas_total) < 6:
-        parejas_total = _extraer_parejas_de_texto(texto_ocr, limite=20)
+    p_arriba = _extraer_parejas_de_texto(arriba_txt, limite=10) if abajo_txt else []
+    p_abajo = _extraer_parejas_de_texto(abajo_txt, limite=10) if abajo_txt else []
 
-    if abajo_txt:
-        p_arriba = _extraer_parejas_de_texto(arriba_txt, limite=10)
-        p_abajo = _extraer_parejas_de_texto(abajo_txt, limite=10)
-        if not p_arriba and not p_abajo and len(parejas_total) >= 6:
-            mitad = min(10, len(parejas_total) // 2)
-            p_arriba = parejas_total[:mitad]
-            p_abajo = parejas_total[mitad : mitad + 10]
-        res_l = _resumen_bloque_equipo(arriba_txt, p_arriba)
-        res_v = _resumen_bloque_equipo(abajo_txt, p_abajo)
-    elif len(parejas_total) >= 12:
-        mitad = min(10, len(parejas_total) // 2)
-        p_arriba = parejas_total[:mitad]
-        p_abajo = parejas_total[mitad : mitad + 10]
-        res_l = _resumen_bloque_equipo(texto_ocr, p_arriba)
-        res_v = _resumen_bloque_equipo(texto_ocr, p_abajo)
+    if abajo_txt and (p_arriba or p_abajo):
+        res_l = _resumen_bloque_equipo(arriba_txt, p_arriba[:10])
+        res_v = _resumen_bloque_equipo(abajo_txt, p_abajo[:10])
+        parejas_combinadas = (p_arriba[:10] + p_abajo[:10])[:20]
     else:
-        res_l = _resumen_bloque_equipo(texto_ocr, parejas_total[:10])
-        res_v = {
-            "gf": max(0.45, round(res_l["gc"] * 0.90 + 0.05, 2)),
-            "gc": max(0.45, round(res_l["gf"] * 0.90 + 0.05, 2)),
-            "pct_over": res_l["pct_over"],
-            "pct_under": res_l["pct_under"],
-            "marcadores": [],
-        }
+        parejas_total = _extraer_parejas_de_texto(texto_ocr, limite=20)
+        if len(parejas_total) < 6:
+            parejas_franja = _extraer_parejas_de_texto(texto_franja, limite=20)
+            if len(parejas_franja) > len(parejas_total):
+                parejas_total = parejas_franja
+
+        if len(parejas_total) >= 12:
+            mitad = min(10, len(parejas_total) // 2)
+            p_l = parejas_total[:mitad]
+            p_v = parejas_total[mitad : mitad + 10]
+            res_l = _resumen_bloque_equipo(texto_ocr, p_l)
+            res_v = _resumen_bloque_equipo(texto_ocr, p_v)
+            parejas_combinadas = (p_l + p_v)[:20]
+        else:
+            res_l = _resumen_bloque_equipo(texto_ocr, parejas_total[:10])
+            res_v = {
+                "gf": max(0.45, round(res_l["gc"] * 0.90 + 0.05, 2)),
+                "gc": max(0.45, round(res_l["gf"] * 0.90 + 0.05, 2)),
+                "pct_over": res_l["pct_over"],
+                "pct_under": res_l["pct_under"],
+                "marcadores": [],
+            }
+            parejas_combinadas = parejas_total[:10]
 
     return {
         "local": local_sug,
@@ -1097,8 +1106,8 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
         "pct_under_local": res_l["pct_under"],
         "pct_over_vis": res_v["pct_over"],
         "pct_under_vis": res_v["pct_under"],
-        "total_marcadores": len(parejas_total),
-        "marcadores": [f"{a}-{b}" for a, b in parejas_total[:20]],
+        "total_marcadores": len(parejas_combinadas),
+        "marcadores": [f"{a}-{b}" for a, b in parejas_combinadas],
         "raw_ocr": texto_ocr.strip(),
         "raw_franja": texto_franja.strip(),
     }
