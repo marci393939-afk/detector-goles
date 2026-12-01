@@ -1083,9 +1083,11 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
     p_abajo = _extraer_parejas_de_texto(abajo_txt, limite=10) if abajo_txt else []
 
     if abajo_txt and (p_arriba or p_abajo):
-        res_l = _resumen_bloque_equipo(arriba_txt, p_arriba[:10])
-        res_v = _resumen_bloque_equipo(abajo_txt, p_abajo[:10])
-        parejas_combinadas = (p_arriba[:10] + p_abajo[:10])[:20]
+        p_l = p_arriba[:10]
+        p_v = p_abajo[:10]
+        res_l = _resumen_bloque_equipo(arriba_txt, p_l)
+        res_v = _resumen_bloque_equipo(abajo_txt, p_v)
+        parejas_combinadas = (p_l + p_v)[:20]
     else:
         parejas_total = _extraer_parejas_de_texto(texto_ocr, limite=20)
         if len(parejas_total) < 6:
@@ -1093,10 +1095,9 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
             if len(parejas_franja) > len(parejas_total):
                 parejas_total = parejas_franja
 
-        if len(parejas_total) >= 12:
-            mitad = min(10, len(parejas_total) // 2)
-            p_l = parejas_total[:mitad]
-            p_v = parejas_total[mitad : mitad + 10]
+        if len(parejas_total) >= 14:
+            p_l = parejas_total[:10]
+            p_v = parejas_total[10:20]
             res_l = _resumen_bloque_equipo(texto_ocr, p_l)
             res_v = _resumen_bloque_equipo(texto_ocr, p_v)
             parejas_combinadas = (p_l + p_v)[:20]
