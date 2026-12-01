@@ -1101,7 +1101,8 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
             res_v = _resumen_bloque_equipo(texto_ocr, p_v)
             parejas_combinadas = (p_l + p_v)[:20]
         else:
-            res_l = _resumen_bloque_equipo(texto_ocr, parejas_total[:10])
+            p_l = parejas_total[:10]
+            res_l = _resumen_bloque_equipo(texto_ocr, p_l)
             res_v = {
                 "gf": max(0.45, round(res_l["gc"] * 0.90 + 0.05, 2)),
                 "gc": max(0.45, round(res_l["gf"] * 0.90 + 0.05, 2)),
@@ -1109,7 +1110,7 @@ def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
                 "pct_under": res_l["pct_under"],
                 "marcadores": [],
             }
-            parejas_combinadas = parejas_total[:10]
+            parejas_combinadas = p_l
 
     return {
         "local": local_sug,
