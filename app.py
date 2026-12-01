@@ -655,6 +655,19 @@ def _linea_es_fecha_o_hora(linea: str) -> bool:
     return False
 
 
+def _linea_parece_nombre_o_cruce(linea: str) -> bool:
+    bajo = normalizar_texto(linea)
+    if re.search(r"\bvs\.?\b", bajo) or "@" in linea:
+        return True
+    if any(
+        palabra in bajo.upper()
+        for palabra in {"ULTIMOS PARTIDOS", "PARTICOS", "PARTIDOS", "ROAD", "HOME", "AWAY"}
+    ):
+        return True
+    palabras_alfa = re.findall(r"[A-Za-zÁÉÍÓÚÜØÑáéíóúüøñ]{3,}", linea)
+    return len(palabras_alfa) >= 2
+
+
 def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, int]]:
     if not texto or not texto.strip():
         return []
@@ -678,6 +691,9 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
                 g1, g2 = int(m.group(1)), int(m.group(2))
                 if 0 <= g1 <= 6 and 0 <= g2 <= 6:
                     marcadores_directos.append((g1, g2))
+            continue
+
+        if _linea_parece_nombre_o_cruce(l_limpia):
             continue
 
         sin_competicion = re.sub(
