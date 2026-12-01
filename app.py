@@ -160,6 +160,7 @@ PALABRAS_RUIDO = {
     "PARTIDO",
     "PARTIDOS",
     "PARTICOS",
+    "PANTIOOS",
     "RESUMEN",
     "ESTADISTICAS",
     "BET>",
@@ -721,8 +722,16 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
 def _detectar_equipos_bloques_ultimos_partidos(texto_ocr: str) -> list[str]:
     encontrados: list[str] = []
     for linea in texto_ocr.splitlines():
+        n_linea = normalizar_texto(linea)
+        if not any(
+            etiqueta in n_linea
+            for etiqueta in ("ultimos partidos:", "ultimos particos:", "uliimos pantioos:")
+        ):
+            continue
         m = re.search(
-            r"ultimos partidos:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE
+            r"(?:ultimos partidos|ultimos particos|uliimos pantioos):\s*(.+)",
+            n_linea,
+            flags=re.IGNORECASE,
         )
         if m:
             limpio = re.sub(r"[^a-zø0-9\s]", " ", m.group(1)).strip()
@@ -912,7 +921,7 @@ def _es_token_basura_ocr(token: str) -> bool:
     if len(bajo) <= 7 and re.search(r"[A-Z]{2,}[a-z]+[A-Z]|[a-z]+[A-Z]{2,}", limpio):
         return True
     if re.search(
-        r"(?:aa|ee|ii|oo|uu|ww|bb|dd|ff|gg|hh|jj|kk|mm|pp|qq|rr|tt|vv|xx|yy|zz|bs|ts|ck|xz|zq|nr|tl)",
+        r"(?:aaa|eee|iii|ooo|uuu|aa|ee|ii|oo|uu|ww|bb|dd|ff|gg|hh|jj|kk|mm|pp|qq|rr|tt|vv|xx|yy|zz|bs|ts|ck|xz|zq|nr|tl)",
         bajo,
     ):
         return True
@@ -1072,8 +1081,57 @@ def _dividir_texto_por_bloques_ultimos_partidos(texto_ocr: str) -> tuple[str, st
     return arriba, abajo, nombre_abajo
 
 
-def extraer_datos_captura_lote(texto_ocr: str, texto_franja: str = "") -> dict:
-    local_sug, vis_sug = sugerir_equipos_candidatos(texto_ocr)
+def extraer_datos_captura_lote(
+    texto_ocr_1: str,
+    texto_franja_1: str = "",
+    texto_ocr_2: str = "",
+    texto_franja_2: str = "",
+) -> dict:
+    texto_combinado = "\n".join(t for t in (texto_ocr_1, texto_ocr_2) if t.strip())
+    local_sug, vis_sug = sugerir_equipos_candidatos(texto_combinado)
+
+    if texto_ocr_1.strip() and texto_ocr_2.strip():
+        r1 = extraer_resultados_captura(texto_ocr_1, texto_franja_1)
+        r2 = extraer_resultados_captura(texto_ocr_2, texto_franja_2)
+        res_l = {
+            "gf": r1["gf_prom"] if r1["gf_prom"] is not None else 1.25,
+            "gc": r1["gc_prom"] if r1["gc_prom"] is not None else 1.15,
+            "pct_over": r1["pct_over"] if r1["pct_over"] is not None else 50.0,
+            "pct_under": r1["pct_under"] if r1["pct_under"] is not None else 50.0,
+            "marcadores": r1["marcadores"],
+        }
+        res_v = {
+            "gf": r2["gf_prom"] if r2["gf_prom"] is not None else 1.20,
+            "gc": r2["gc_prom"] if r2["gc_prom"] is not None else 1.15,
+            "pct_over": r2["pct_over"] if r2["pct_over"] is not None else 50.0,
+            "pct_under": r2["pct_under"] if r2["pct_under"] is not None else 50.0,
+            "marcadores": r2["marcadores"],
+        }
+        parejas_combinadas = (r1["parejas"][:10] + r2["parejas"][:10])[:20]
+        raw_ocr = f"--- CAPTURA 1 ---\n{texto_ocr_1.strip()}\n\n--- CAPTURA 2 ---\n{texto_ocr_2.strip()}".strip()
+        raw_franja = (
+            f"--- FRANJA 1 ---\n{texto_franja_1.strip()}\n\n--- FRANJA 2 ---\n{texto_franja_2.strip()}".strip()
+        )
+        return {
+            "local": local_sug,
+            "visitante": vis_sug,
+            "gf_local": res_l["gf"],
+            "gc_local": res_l["gc"],
+            "gf_vis": res_v["gf"],
+            "gc_vis": res_v["gc"],
+            "pct_over_local": res_l["pct_over"],
+            "pct_under_local": res_l["pct_under"],
+            "pct_over_vis": res_v["pct_over"],
+            "pct_under_vis": res_v["pct_under"],
+            "total_marcadores": len(parejas_combinadas),
+            "marcadores": [f"{a}-{b}" for a, b in parejas_combinadas],
+            "raw_ocr": raw_ocr,
+            "raw_franja": raw_franja,
+        }
+
+    texto_ocr = texto_ocr_1 or texto_ocr_2
+    texto_franja = texto_franja_1 or texto_franja_2
+
     arriba_txt, abajo_txt, eq_abajo_titulo = _dividir_texto_por_bloques_ultimos_partidos(texto_ocr)
 
     if eq_abajo_titulo and (not vis_sug or vis_sug == "Visitante"):
@@ -1662,7 +1720,8 @@ def procesar_lote_10_partidos(
     resultados_lote: list[dict] = []
 
     for idx, fila in enumerate(filas_entrada, start=1):
-        archivo = fila.get("archivo")
+        archivo_1 = fila.get("archivo_1")
+        archivo_2 = fila.get("archivo_2")
         local_manual = (fila.get("local_manual") or "").strip()
         vis_manual = (fila.get("vis_manual") or "").strip()
         cuota_1 = parsear_cuota(fila.get("cuota_1", ""))
@@ -1672,7 +1731,8 @@ def procesar_lote_10_partidos(
         cuota_u25 = parsear_cuota(fila.get("cuota_u25", ""))
 
         if (
-            archivo is None
+            archivo_1 is None
+            and archivo_2 is None
             and not local_manual
             and not vis_manual
             and not any([cuota_1, cuota_x, cuota_2, cuota_o25, cuota_u25])
@@ -1696,11 +1756,23 @@ def procesar_lote_10_partidos(
             "raw_franja": "",
         }
 
-        if archivo is not None:
-            raw_bytes = archivo.getvalue()
-            t_full = ejecutar_ocr_bytes(raw_bytes, psm=psm)
-            t_franja = ejecutar_ocr_franja_marcadores(raw_bytes)
-            extraido = extraer_datos_captura_lote(t_full, t_franja)
+        if archivo_1 is not None or archivo_2 is not None:
+            t_full_1 = ""
+            t_franja_1 = ""
+            t_full_2 = ""
+            t_franja_2 = ""
+            if archivo_1 is not None:
+                raw_1 = archivo_1.getvalue()
+                t_full_1 = ejecutar_ocr_bytes(raw_1, psm=psm)
+                t_franja_1 = ejecutar_ocr_franja_marcadores(raw_1)
+            if archivo_2 is not None:
+                raw_2 = archivo_2.getvalue()
+                t_full_2 = ejecutar_ocr_bytes(raw_2, psm=psm)
+                t_franja_2 = ejecutar_ocr_franja_marcadores(raw_2)
+
+            extraido = extraer_datos_captura_lote(
+                t_full_1, t_franja_1, t_full_2, t_franja_2
+            )
             datos_ocr.update(extraido)
             datos_ocr["local"] = local_manual or (datos_ocr["local"] or f"Local {idx}")
             datos_ocr["visitante"] = vis_manual or (datos_ocr["visitante"] or f"Visitante {idx}")
@@ -1982,19 +2054,25 @@ tab_lote, tab_simple = st.tabs(["📦 Lote de 10 partidos", "🎯 Partido único
 
 with tab_lote:
     st.markdown(
-        f"Sube hasta **{NUM_PARTIDOS_LOTE} capturas** (o pon **Local** y **Visitante** a mano), "
+        f"Sube o pega **hasta 2 capturas por partido** (hasta **{NUM_PARTIDOS_LOTE} partidos**), "
         "rellena las cuotas **1X2** de Winamax (y opcionalmente `+2.5` / `-2.5`) y pulsa **Calcular todos los partidos**."
     )
 
     entradas_lote: list[dict] = []
     for i in range(1, NUM_PARTIDOS_LOTE + 1):
         with st.container(border=True):
-            c_img, c_loc, c_vis = st.columns([2.4, 1.8, 1.8])
-            with c_img:
-                arch_i = st.file_uploader(
-                    f"Partido {i} (Captura)",
+            c_img1, c_img2, c_loc, c_vis = st.columns([1.8, 1.8, 1.5, 1.5])
+            with c_img1:
+                arch1_i = st.file_uploader(
+                    f"P{i} Captura 1 (Local)",
                     type=["png", "jpg", "jpeg", "webp"],
-                    key=f"lote_img_{i}_{nonce}",
+                    key=f"lote_img1_{i}_{nonce}",
+                )
+            with c_img2:
+                arch2_i = st.file_uploader(
+                    f"P{i} Captura 2 (Visitante)",
+                    type=["png", "jpg", "jpeg", "webp"],
+                    key=f"lote_img2_{i}_{nonce}",
                 )
             with c_loc:
                 loc_i = st.text_input(
@@ -2008,6 +2086,15 @@ with tab_lote:
                     placeholder="Opcional (auto OCR)",
                     key=f"lote_vis_{i}_{nonce}",
                 )
+
+            if arch1_i is not None or arch2_i is not None:
+                v_col1, v_col2, _ = st.columns([1.8, 1.8, 3.0])
+                with v_col1:
+                    if arch1_i is not None:
+                        st.image(arch1_i, caption=f"P{i} · Captura 1", width=260)
+                with v_col2:
+                    if arch2_i is not None:
+                        st.image(arch2_i, caption=f"P{i} · Captura 2", width=260)
 
             c_1, c_x, c_2, c_o, c_u = st.columns(5)
             with c_1:
@@ -2033,7 +2120,8 @@ with tab_lote:
 
             entradas_lote.append(
                 {
-                    "archivo": arch_i,
+                    "archivo_1": arch1_i,
+                    "archivo_2": arch2_i,
                     "local_manual": loc_i,
                     "vis_manual": vis_i,
                     "cuota_1": c1_txt,
