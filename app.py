@@ -189,20 +189,6 @@ PALABRAS_RUIDO = {
     "PARTIOOS",
     "COPAN",
     "CASA",
-    "GLINMOS",
-    "MUSEIIC",
-    "MUNA",
-    "ONT",
-    "ARO",
-    "MESTER",
-    "PACETSBS",
-    "AACTIOOS",
-    "WWITTE",
-    "RAMA",
-    "WROTE",
-    "BUR",
-    "NACIORET",
-    "PETES",
 }
 
 VALORES_POR_DEFECTO = {
@@ -558,48 +544,69 @@ def obtener_h2h_api(team_local_id: int, team_vis_id: int, api_key: str) -> dict 
     }
 
 
-def preparar_imagen_ocr(imagen: Image.Image) -> Image.Image:
+def preparar_imagen_ocr(imagen: Image.Image, escala_minima: int = 2200) -> Image.Image:
     img = imagen.convert("RGB")
     w, h = img.size
-    if max(w, h) < 1800:
-        escala = 1800 / max(w, h)
-        img = img.resize((int(w * escala), int(h * escala)), Image.Resampling.LANCZOS)
+    if max(w, h) < escala_minima:
+        escala = escala_minima / max(w, h)
+        img = img.resize(
+            (max(1, int(w * escala)), max(1, int(h * escala))),
+            Image.Resampling.LANCZOS,
+        )
 
     gris = ImageOps.grayscale(img)
-    gris = ImageEnhance.Contrast(gris).enhance(1.6)
-    gris = ImageEnhance.Sharpness(gris).enhance(1.5)
+    gris = ImageEnhance.Contrast(gris).enhance(1.75)
+    gris = ImageEnhance.Sharpness(gris).enhance(1.65)
     return gris
 
 
 def recortar_franja_marcadores(imagen: Image.Image) -> Image.Image:
     img = imagen.convert("RGB")
     w, h = img.size
-    left = int(w * 0.58)
-    top = int(h * 0.03)
+    left = int(w * 0.45)
+    top = int(h * 0.02)
     recorte = img.crop((left, top, w, h))
     rw, rh = recorte.size
-    if max(rw, rh) < 1800:
-        escala = 1800 / max(rw, rh)
+    if max(rw, rh) < 2200:
+        escala = 2200 / max(rw, rh)
         recorte = recorte.resize(
             (max(1, int(rw * escala)), max(1, int(rh * escala))),
             Image.Resampling.LANCZOS,
         )
     gris = ImageOps.grayscale(recorte)
-    gris = ImageEnhance.Contrast(gris).enhance(1.8)
-    gris = ImageEnhance.Sharpness(gris).enhance(1.6)
+    gris = ImageEnhance.Contrast(gris).enhance(1.85)
+    gris = ImageEnhance.Sharpness(gris).enhance(1.7)
     return gris
+
+
+def _correr_tesseract(imagen_proc: Image.Image, psm: int, solo_digitos: bool = False) -> str:
+    whitelist_arg = (
+        " -c tessedit_char_whitelist=0123456789-–:\n " if solo_digitos else ""
+    )
+    config = f"--oem 3 --psm {psm}{whitelist_arg}"
+    if solo_digitos:
+        return pytesseract.image_to_string(imagen_proc, lang="eng", config=config)
+    try:
+        return pytesseract.image_to_string(imagen_proc, lang="spa+eng", config=config)
+    except pytesseract.TesseractError:
+        return pytesseract.image_to_string(imagen_proc, lang="eng", config=config)
 
 
 @st.cache_data(show_spinner=False)
 def _ocr_bytes_cached(img_bytes: bytes, psm: int = 6) -> tuple[str, str]:
     try:
         imagen = Image.open(BytesIO(img_bytes))
-        procesada = preparar_imagen_ocr(imagen)
-        config = f"--oem 3 --psm {psm}"
-        try:
-            texto = pytesseract.image_to_string(procesada, lang="spa+eng", config=config)
-        except pytesseract.TesseractError:
-            texto = pytesseract.image_to_string(procesada, lang="eng", config=config)
+        procesada = preparar_imagen_ocr(imagen, escala_minima=2200)
+        texto = _correr_tesseract(procesada, psm=psm, solo_digitos=False)
+        if len(_extraer_parejas_de_texto(texto, limite=20)) < 4:
+            for psm_alt in (4, 11):
+                if psm_alt == psm:
+                    continue
+                texto_alt = _correr_tesseract(procesada, psm=psm_alt, solo_digitos=False)
+                if len(_extraer_parejas_de_texto(texto_alt, limite=20)) > len(
+                    _extraer_parejas_de_texto(texto, limite=20)
+                ):
+                    texto = texto_alt
         return texto, ""
     except pytesseract.TesseractNotFoundError:
         return "", "Tesseract OCR no está instalado o no figura en el PATH del sistema."
@@ -619,19 +626,11 @@ def _ocr_franja_cached(img_bytes: bytes) -> tuple[str, str]:
     try:
         imagen = Image.open(BytesIO(img_bytes))
         franja = recortar_franja_marcadores(imagen)
-        texto_6 = pytesseract.image_to_string(
-            franja, lang="eng", config="--oem 3 --psm 6 -c tessedit_char_whitelist=0123456789-–:\n "
-        )
-        if len(re.findall(r"\b\d{1,2}\b", texto_6)) >= 14:
-            return texto_6, ""
-        texto_4 = pytesseract.image_to_string(
-            franja, lang="eng", config="--oem 3 --psm 4 -c tessedit_char_whitelist=0123456789-–:\n "
-        )
-        mejor = (
-            texto_4
-            if len(re.findall(r"\b\d{1,2}\b", texto_4)) > len(re.findall(r"\b\d{1,2}\b", texto_6))
-            else texto_6
-        )
+        texto_6 = _correr_tesseract(franja, psm=6, solo_digitos=True)
+        texto_4 = _correr_tesseract(franja, psm=4, solo_digitos=True)
+        p6 = len(_extraer_parejas_de_texto(texto_6, limite=20))
+        p4 = len(_extraer_parejas_de_texto(texto_4, limite=20))
+        mejor = texto_4 if p4 > p6 else texto_6
         return mejor, ""
     except pytesseract.TesseractNotFoundError:
         return "", "Tesseract OCR no está instalado o no figura en el PATH del sistema."
@@ -656,7 +655,7 @@ def _linea_es_fecha_o_hora(linea: str) -> bool:
     return False
 
 
-def _linea_parece_nombre_o_cruce(linea: str) -> bool:
+def _linea_parece_encabezado_o_cruce(linea: str) -> bool:
     bajo = normalizar_texto(linea)
     if re.search(r"\bvs\.?\b", bajo) or "@" in linea:
         return True
@@ -665,8 +664,7 @@ def _linea_parece_nombre_o_cruce(linea: str) -> bool:
         for palabra in {"ULTIMOS PARTIDOS", "PARTICOS", "PARTIDOS", "ROAD", "HOME", "AWAY"}
     ):
         return True
-    palabras_alfa = re.findall(r"[A-Za-zÁÉÍÓÚÜØÑáéíóúüøñ]{3,}", linea)
-    return len(palabras_alfa) >= 2
+    return False
 
 
 def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, int]]:
@@ -674,7 +672,7 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
         return []
 
     marcadores_directos: list[tuple[int, int]] = []
-    digitos_apilados: list[int] = []
+    digitos_fila: list[int] = []
 
     for linea in texto.splitlines():
         l_limpia = linea.strip()
@@ -690,33 +688,38 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
         if parejas:
             for m in parejas:
                 g1, g2 = int(m.group(1)), int(m.group(2))
-                if 0 <= g1 <= 6 and 0 <= g2 <= 6:
+                if 0 <= g1 <= 7 and 0 <= g2 <= 7:
                     marcadores_directos.append((g1, g2))
             continue
 
-        if _linea_parece_nombre_o_cruce(l_limpia):
+        if _linea_parece_encabezado_o_cruce(l_limpia):
             continue
 
         sin_competicion = re.sub(
-            r"\b(?:2D|1D|3D|SL|CUP|AC|U19|U21)\b", " ", l_limpia, flags=re.IGNORECASE
+            r"\b(?:2D|1D|3D|SL|CUP|AC|U19|U21|CCC|TPL|CHN)\b",
+            " ",
+            l_limpia,
+            flags=re.IGNORECASE,
         )
-        tokens_num = re.findall(r"(?<![.,\d])\d(?![.,\d])", sin_competicion)
-        if len(tokens_num) > 4:
+        # Busca un dígito aislado (0-7) al inicio o final de una fila de equipo/marcador
+        tokens_num = re.findall(r"(?:^|[\s:])([0-7])(?=$|[\s:])", sin_competicion)
+        if len(tokens_num) > 3:
             continue
 
         for tok in tokens_num:
-            val = int(tok)
-            if 0 <= val <= 6:
-                digitos_apilados.append(val)
+            digitos_fila.append(int(tok))
 
-    if marcadores_directos:
+    if len(marcadores_directos) >= max(4, len(digitos_fila) // 2):
         return marcadores_directos[:limite] if limite > 0 else marcadores_directos
 
     parejas_apiladas: list[tuple[int, int]] = []
-    for idx in range(0, len(digitos_apilados) - 1, 2):
-        parejas_apiladas.append((digitos_apilados[idx], digitos_apilados[idx + 1]))
+    for idx in range(0, len(digitos_fila) - 1, 2):
+        parejas_apiladas.append((digitos_fila[idx], digitos_fila[idx + 1]))
 
-    return parejas_apiladas[:limite] if limite > 0 else parejas_apiladas
+    if parejas_apiladas:
+        return parejas_apiladas[:limite] if limite > 0 else parejas_apiladas
+
+    return marcadores_directos[:limite] if limite > 0 else marcadores_directos
 
 
 def _detectar_equipos_bloques_ultimos_partidos(texto_ocr: str) -> list[str]:
@@ -841,13 +844,13 @@ def _estimar_gf_gc_por_posicion(
 
 def _resumen_bloque_equipo(texto_bloque: str, parejas_bloque: list[tuple[int, int]]) -> dict:
     total = len(parejas_bloque)
-    if total < 5:
+    if total == 0:
         return {
-            "gf": 1.20,
+            "gf": 1.25,
             "gc": 1.15,
             "pct_over": 50.0,
             "pct_under": 50.0,
-            "marcadores": [f"{a}-{b}" for a, b in parejas_bloque],
+            "marcadores": [],
         }
 
     over_count = sum(1 for a, b in parejas_bloque if (a + b) > 2)
@@ -871,12 +874,10 @@ def _resumen_bloque_equipo(texto_bloque: str, parejas_bloque: list[tuple[int, in
 
 
 def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
-    parejas_franja = _extraer_parejas_de_texto(texto_franja, limite=10)
     parejas_full = _extraer_parejas_de_texto(texto_ocr, limite=10)
+    parejas_franja = _extraer_parejas_de_texto(texto_franja, limite=10)
 
-    if len(parejas_franja) >= max(len(parejas_full), 6):
-        parejas = parejas_franja
-    elif len(parejas_full) >= len(parejas_franja):
+    if len(parejas_full) >= len(parejas_franja):
         parejas = parejas_full
     else:
         parejas = parejas_franja
@@ -1090,9 +1091,18 @@ def extraer_datos_captura_lote(
     texto_combinado = "\n".join(t for t in (texto_ocr_1, texto_ocr_2) if t.strip())
     local_sug, vis_sug = sugerir_equipos_candidatos(texto_combinado)
 
-    if texto_ocr_1.strip() and texto_ocr_2.strip():
-        r1 = extraer_resultados_captura(texto_ocr_1, texto_franja_1)
-        r2 = extraer_resultados_captura(texto_ocr_2, texto_franja_2)
+    r1 = (
+        extraer_resultados_captura(texto_ocr_1, texto_franja_1)
+        if texto_ocr_1.strip() or texto_franja_1.strip()
+        else None
+    )
+    r2 = (
+        extraer_resultados_captura(texto_ocr_2, texto_franja_2)
+        if texto_ocr_2.strip() or texto_franja_2.strip()
+        else None
+    )
+
+    if r1 is not None and r2 is not None:
         res_l = {
             "gf": r1["gf_prom"] if r1["gf_prom"] is not None else 1.25,
             "gc": r1["gc_prom"] if r1["gc_prom"] is not None else 1.15,
@@ -1108,10 +1118,12 @@ def extraer_datos_captura_lote(
             "marcadores": r2["marcadores"],
         }
         parejas_combinadas = (r1["parejas"][:10] + r2["parejas"][:10])[:20]
-        raw_ocr = f"--- CAPTURA 1 ---\n{texto_ocr_1.strip()}\n\n--- CAPTURA 2 ---\n{texto_ocr_2.strip()}".strip()
+        raw_ocr = (
+            f"--- CAPTURA 1 ---\n{texto_ocr_1.strip()}\n\n--- CAPTURA 2 ---\n{texto_ocr_2.strip()}"
+        ).strip()
         raw_franja = (
-            f"--- FRANJA 1 ---\n{texto_franja_1.strip()}\n\n--- FRANJA 2 ---\n{texto_franja_2.strip()}".strip()
-        )
+            f"--- FRANJA 1 ---\n{texto_franja_1.strip()}\n\n--- FRANJA 2 ---\n{texto_franja_2.strip()}"
+        ).strip()
         return {
             "local": local_sug,
             "visitante": vis_sug,
@@ -1129,63 +1141,75 @@ def extraer_datos_captura_lote(
             "raw_franja": raw_franja,
         }
 
-    texto_ocr = texto_ocr_1 or texto_ocr_2
-    texto_franja = texto_franja_1 or texto_franja_2
+    if r1 is not None and r1["total"] > 0:
+        p_l = r1["parejas"][:10]
+        res_l = _resumen_bloque_equipo(texto_ocr_1, p_l)
+        res_v = {
+            "gf": max(0.45, round(res_l["gc"] * 0.90 + 0.05, 2)),
+            "gc": max(0.45, round(res_l["gf"] * 0.90 + 0.05, 2)),
+            "pct_over": res_l["pct_over"],
+            "pct_under": res_l["pct_under"],
+            "marcadores": [],
+        }
+        return {
+            "local": local_sug,
+            "visitante": vis_sug,
+            "gf_local": res_l["gf"],
+            "gc_local": res_l["gc"],
+            "gf_vis": res_v["gf"],
+            "gc_vis": res_v["gc"],
+            "pct_over_local": res_l["pct_over"],
+            "pct_under_local": res_l["pct_under"],
+            "pct_over_vis": res_v["pct_over"],
+            "pct_under_vis": res_v["pct_under"],
+            "total_marcadores": len(p_l),
+            "marcadores": [f"{a}-{b}" for a, b in p_l],
+            "raw_ocr": texto_ocr_1.strip(),
+            "raw_franja": texto_franja_1.strip(),
+        }
 
-    arriba_txt, abajo_txt, eq_abajo_titulo = _dividir_texto_por_bloques_ultimos_partidos(texto_ocr)
-
-    if eq_abajo_titulo and (not vis_sug or vis_sug == "Visitante"):
-        vis_sug = eq_abajo_titulo
-
-    p_arriba = _extraer_parejas_de_texto(arriba_txt, limite=10) if abajo_txt else []
-    p_abajo = _extraer_parejas_de_texto(abajo_txt, limite=10) if abajo_txt else []
-
-    if abajo_txt and (p_arriba or p_abajo):
-        p_l = p_arriba[:10]
-        p_v = p_abajo[:10]
-        res_l = _resumen_bloque_equipo(arriba_txt, p_l)
-        res_v = _resumen_bloque_equipo(abajo_txt, p_v)
-        parejas_combinadas = (p_l + p_v)[:20]
-    else:
-        parejas_total = _extraer_parejas_de_texto(texto_ocr, limite=20)
-        if len(parejas_total) < 6:
-            parejas_franja = _extraer_parejas_de_texto(texto_franja, limite=20)
-            if len(parejas_franja) > len(parejas_total):
-                parejas_total = parejas_franja
-
-        if len(parejas_total) >= 14:
-            p_l = parejas_total[:10]
-            p_v = parejas_total[10:20]
-            res_l = _resumen_bloque_equipo(texto_ocr, p_l)
-            res_v = _resumen_bloque_equipo(texto_ocr, p_v)
-            parejas_combinadas = (p_l + p_v)[:20]
-        else:
-            p_l = parejas_total[:10]
-            res_l = _resumen_bloque_equipo(texto_ocr, p_l)
-            res_v = {
-                "gf": max(0.45, round(res_l["gc"] * 0.90 + 0.05, 2)),
-                "gc": max(0.45, round(res_l["gf"] * 0.90 + 0.05, 2)),
-                "pct_over": res_l["pct_over"],
-                "pct_under": res_l["pct_under"],
-                "marcadores": [],
-            }
-            parejas_combinadas = p_l
+    if r2 is not None and r2["total"] > 0:
+        p_v = r2["parejas"][:10]
+        res_v = _resumen_bloque_equipo(texto_ocr_2, p_v)
+        res_l = {
+            "gf": max(0.45, round(res_v["gc"] * 0.90 + 0.05, 2)),
+            "gc": max(0.45, round(res_v["gf"] * 0.90 + 0.05, 2)),
+            "pct_over": res_v["pct_over"],
+            "pct_under": res_v["pct_under"],
+            "marcadores": [],
+        }
+        return {
+            "local": local_sug,
+            "visitante": vis_sug,
+            "gf_local": res_l["gf"],
+            "gc_local": res_l["gc"],
+            "gf_vis": res_v["gf"],
+            "gc_vis": res_v["gc"],
+            "pct_over_local": res_l["pct_over"],
+            "pct_under_local": res_l["pct_under"],
+            "pct_over_vis": res_v["pct_over"],
+            "pct_under_vis": res_v["pct_under"],
+            "total_marcadores": len(p_v),
+            "marcadores": [f"{a}-{b}" for a, b in p_v],
+            "raw_ocr": texto_ocr_2.strip(),
+            "raw_franja": texto_franja_2.strip(),
+        }
 
     return {
         "local": local_sug,
         "visitante": vis_sug,
-        "gf_local": res_l["gf"],
-        "gc_local": res_l["gc"],
-        "gf_vis": res_v["gf"],
-        "gc_vis": res_v["gc"],
-        "pct_over_local": res_l["pct_over"],
-        "pct_under_local": res_l["pct_under"],
-        "pct_over_vis": res_v["pct_over"],
-        "pct_under_vis": res_v["pct_under"],
-        "total_marcadores": len(parejas_combinadas),
-        "marcadores": [f"{a}-{b}" for a, b in parejas_combinadas],
-        "raw_ocr": texto_ocr.strip(),
-        "raw_franja": texto_franja.strip(),
+        "gf_local": 1.25,
+        "gc_local": 1.15,
+        "gf_vis": 1.20,
+        "gc_vis": 1.15,
+        "pct_over_local": 50.0,
+        "pct_under_local": 50.0,
+        "pct_over_vis": 50.0,
+        "pct_under_vis": 50.0,
+        "total_marcadores": 0,
+        "marcadores": [],
+        "raw_ocr": texto_combinado.strip(),
+        "raw_franja": "\n".join(t for t in (texto_franja_1, texto_franja_2) if t.strip()).strip(),
     }
 
 
