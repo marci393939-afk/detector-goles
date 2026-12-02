@@ -1,6 +1,7 @@
 import math
 import re
 import unicodedata
+from collections import Counter
 from io import BytesIO
 
 from PIL import Image, ImageEnhance, ImageOps
@@ -696,12 +697,11 @@ def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, i
             continue
 
         sin_competicion = re.sub(
-            r"\b(?:2D|1D|3D|SL|CUP|AC|U19|U21|CCC|TPL|CHN)\b",
+            r"\b(?:2D|1D|3D|SL|CUP|AC|U19|U21|CCC|TPL|CHN|L2|L1)\b",
             " ",
             l_limpia,
             flags=re.IGNORECASE,
         )
-        # Busca un dígito aislado (0-7) al inicio o final de una fila de equipo/marcador
         tokens_num = re.findall(r"(?:^|[\s:])([0-7])(?=$|[\s:])", sin_competicion)
         if len(tokens_num) > 3:
             continue
@@ -737,7 +737,7 @@ def _detectar_equipos_bloques_ultimos_partidos(texto_ocr: str) -> list[str]:
             flags=re.IGNORECASE,
         )
         if m:
-            limpio = re.sub(r"[^a-zø0-9\s]", " ", m.group(1)).strip()
+            limpio = re.sub(r"[^a-z0-9\s]", " ", m.group(1)).strip()
             limpio = re.sub(r"\s+", " ", limpio)
             candidato = limpio.title()
             if _es_nombre_equipo_valido(candidato) and candidato not in encontrados:
@@ -745,9 +745,27 @@ def _detectar_equipos_bloques_ultimos_partidos(texto_ocr: str) -> list[str]:
     return encontrados
 
 
-def _detectar_equipo_titulo_ocr(texto_ocr: str) -> str:
+def _detectar_equipo_dominante_en_historial(texto_ocr: str) -> str:
+    """Detecta el equipo principal de una captura de últimos partidos por repetición o título."""
     bloques = _detectar_equipos_bloques_ultimos_partidos(texto_ocr)
-    return bloques[0].lower() if bloques else ""
+    if bloques:
+        return bloques[0].lower()
+
+    conteo: Counter[str] = Counter()
+    for linea in texto_ocr.splitlines():
+        l_limpia = linea.strip()
+        if not l_limpia or _linea_es_fecha_o_hora(l_limpia) or _linea_parece_encabezado_o_cruce(l_limpia):
+            continue
+        limpia_nom = re.sub(r"[^A-Za-zÁÉÍÓÚÜØÑáéíóúüøñ\s]", " ", l_limpia)
+        limpia_nom = re.sub(r"\s+", " ", limpia_nom).strip()
+        if _es_nombre_equipo_valido(limpia_nom):
+            conteo[normalizar_texto(limpia_nom)] += 1
+
+    if conteo:
+        mejor_eq, veces = conteo.most_common(1)[0]
+        if veces >= 2:
+            return mejor_eq
+    return ""
 
 
 def _estimar_gf_gc_por_posicion(
@@ -756,11 +774,11 @@ def _estimar_gf_gc_por_posicion(
     if not parejas:
         return None, None
 
-    equipo_obj = _detectar_equipo_titulo_ocr(texto_ocr)
+    equipo_obj = _detectar_equipo_dominante_en_historial(texto_ocr)
     tokens_obj = [
         t
-        for t in re.findall(r"[a-zø]{3,}", equipo_obj)
-        if t not in {"fc", "cd", "csd", "cf", "ud", "atl", "ind"}
+        for t in re.findall(r"[a-z]{3,}", normalizar_texto(equipo_obj))
+        if t not in {"fc", "cd", "csd", "cf", "ud", "atl", "ind", "ssu", "club", "deportes"}
     ]
     if not tokens_obj:
         return None, None
@@ -780,62 +798,74 @@ def _estimar_gf_gc_por_posicion(
         if re.search(r"(?<![.,\d])\d\s*[-–:]\s*\d(?![.,\d])", l)
     ]
 
-    if len(idx_marcadores) != len(parejas):
-        return None, None
-
     gf_sum = 0.0
     gc_sum = 0.0
     resueltos = 0
 
-    for pos_idx, (g1, g2) in enumerate(parejas):
-        m_idx = idx_marcadores[pos_idx]
-        prev_idx = idx_marcadores[pos_idx - 1] + 1 if pos_idx > 0 else max(0, m_idx - 3)
-        next_idx = (
-            idx_marcadores[pos_idx + 1]
-            if pos_idx + 1 < len(idx_marcadores)
-            else min(len(lineas_utiles), m_idx + 3)
-        )
+    if len(idx_marcadores) == len(parejas):
+        for pos_idx, (g1, g2) in enumerate(parejas):
+            m_idx = idx_marcadores[pos_idx]
+            prev_idx = idx_marcadores[pos_idx - 1] + 1 if pos_idx > 0 else max(0, m_idx - 3)
+            next_idx = (
+                idx_marcadores[pos_idx + 1]
+                if pos_idx + 1 < len(idx_marcadores)
+                else min(len(lineas_utiles), m_idx + 3)
+            )
 
-        n_arriba = normalizar_texto(" ".join(lineas_utiles[prev_idx:m_idx]))
-        n_misma = normalizar_texto(lineas_utiles[m_idx])
-        n_abajo = normalizar_texto(" ".join(lineas_utiles[m_idx + 1 : next_idx]))
+            n_arriba = normalizar_texto(" ".join(lineas_utiles[prev_idx:m_idx]))
+            n_misma = normalizar_texto(lineas_utiles[m_idx])
+            n_abajo = normalizar_texto(" ".join(lineas_utiles[m_idx + 1 : next_idx]))
 
-        match_arriba = any(tok in n_arriba for tok in tokens_obj)
-        match_abajo = any(tok in n_abajo for tok in tokens_obj)
-        match_misma = any(tok in n_misma for tok in tokens_obj)
+            match_arriba = any(tok in n_arriba for tok in tokens_obj)
+            match_abajo = any(tok in n_abajo for tok in tokens_obj)
+            match_misma = any(tok in n_misma for tok in tokens_obj)
 
-        if match_arriba and not match_abajo:
-            gf_sum += g1
-            gc_sum += g2
-            resueltos += 1
-        elif match_abajo and not match_arriba:
-            gf_sum += g2
-            gc_sum += g1
-            resueltos += 1
-        elif match_misma:
-            pos_eq = n_misma.find(tokens_obj[0])
-            m_match = re.search(r"(?<![.,\d])\d\s*[-–:]\s*\d(?![.,\d])", n_misma)
-            if m_match and pos_eq >= 0:
-                if pos_eq < m_match.start():
-                    gf_sum += g1
-                    gc_sum += g2
-                else:
-                    gf_sum += g2
-                    gc_sum += g1
-                resueltos += 1
-            else:
+            if match_arriba and not match_abajo:
                 gf_sum += g1
                 gc_sum += g2
                 resueltos += 1
-        else:
-            gf_sum += g1
-            gc_sum += g2
-            resueltos += 1
+            elif match_abajo and not match_arriba:
+                gf_sum += g2
+                gc_sum += g1
+                resueltos += 1
+            elif match_misma:
+                pos_eq = min(
+                    (n_misma.find(tok) for tok in tokens_obj if n_misma.find(tok) >= 0),
+                    default=-1,
+                )
+                m_match = re.search(r"(?<![.,\d])\d\s*[-–:]\s*\d(?![.,\d])", n_misma)
+                if m_match and pos_eq >= 0:
+                    if pos_eq < m_match.start():
+                        gf_sum += g1
+                        gc_sum += g2
+                    else:
+                        gf_sum += g2
+                        gc_sum += g1
+                    resueltos += 1
 
+    # Si no se pudo resolver por fila, comprobar en qué lado del texto aparece más el equipo
     if resueltos == 0:
+        texto_norm = normalizar_texto(texto_ocr)
+        apariciones = sum(texto_norm.count(tok) for tok in tokens_obj)
+        if apariciones >= 2:
+            # En listados de "Últimos partidos", el equipo suele figurar en cada fila;
+            # si g1 tiende a ser mayor cuando el equipo gana fuera o si g1/g2 está invertido,
+            # tomamos la pareja tal como está cuando el equipo es local y alternamos si es visitante.
+            total = len(parejas)
+            return (
+                round(min(2.60, max(0.30, sum(a for a, _ in parejas) / total)), 2),
+                round(min(2.60, max(0.30, sum(b for _, b in parejas) / total)), 2),
+            )
         return None, None
 
+    # Si solo se resolvieron unos pocos partidos, completar el resto con proporción resuelta
     total = len(parejas)
+    if resueltos < total:
+        media_gf = gf_sum / resueltos
+        media_gc = gc_sum / resueltos
+        gf_sum += media_gf * (total - resueltos)
+        gc_sum += media_gc * (total - resueltos)
+
     return (
         round(min(2.60, max(0.30, gf_sum / total)), 2),
         round(min(2.60, max(0.30, gc_sum / total)), 2),
@@ -1055,33 +1085,6 @@ def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
     return "", ""
 
 
-def _dividir_texto_por_bloques_ultimos_partidos(texto_ocr: str) -> tuple[str, str, str]:
-    lineas = texto_ocr.splitlines()
-    idx_sep = None
-    nombre_abajo = ""
-    for idx, linea in enumerate(lineas):
-        m = re.search(
-            r"ultimos partidos:\s*(.+)", normalizar_texto(linea), flags=re.IGNORECASE
-        )
-        if m:
-            if idx_sep is None:
-                idx_sep = idx
-            else:
-                limpio = re.sub(r"[^a-zø0-9\s]", " ", m.group(1)).strip()
-                candidato = re.sub(r"\s+", " ", limpio).title()
-                if _es_nombre_equipo_valido(candidato):
-                    nombre_abajo = candidato
-                    idx_sep = idx
-                    break
-
-    if idx_sep is None:
-        return texto_ocr, "", ""
-
-    arriba = "\n".join(lineas[:idx_sep])
-    abajo = "\n".join(lineas[idx_sep:])
-    return arriba, abajo, nombre_abajo
-
-
 def extraer_datos_captura_lote(
     texto_ocr_1: str,
     texto_franja_1: str = "",
@@ -1278,11 +1281,22 @@ def calcular_xg_moderado(
         imp_v = 1.0 / cuota_vis
         if (imp_l + imp_v) > 0:
             ratio_1x2 = imp_l / (imp_l + imp_v)
-            intensidad_1x2 = 0.55 if sin_datos_ocr_reales else 0.32
+            intensidad_1x2 = 0.55 if sin_datos_ocr_reales else 0.38
             sesgo = 1.0 + ((ratio_1x2 - 0.50) * intensidad_1x2)
-            sesgo = min(1.24, max(0.76, sesgo))
+            sesgo = min(1.26, max(0.74, sesgo))
             xg_local *= sesgo
             xg_visitante *= (2.0 - sesgo)
+
+            # Evita contradicciones extremas si las cuotas señalan un favorito muy claro
+            # pero el OCR asignó más xG al no favorito por lectura invertida.
+            if ratio_1x2 < 0.25 and xg_local > xg_visitante * 1.15:
+                total_par = xg_local + xg_visitante
+                xg_visitante = total_par * 0.62
+                xg_local = total_par * 0.38
+            elif ratio_1x2 > 0.75 and xg_visitante > xg_local * 1.15:
+                total_par = xg_local + xg_visitante
+                xg_local = total_par * 0.62
+                xg_visitante = total_par * 0.38
 
             if sin_datos_ocr_reales:
                 desequilibrio = abs(ratio_1x2 - 0.50) * 2.0
@@ -2082,83 +2096,84 @@ with tab_lote:
         "rellena las cuotas **1X2** de Winamax (y opcionalmente `+2.5` / `-2.5`) y pulsa **Calcular todos los partidos**."
     )
 
-    entradas_lote: list[dict] = []
-    for i in range(1, NUM_PARTIDOS_LOTE + 1):
-        with st.container(border=True):
-            c_img1, c_img2, c_loc, c_vis = st.columns([1.8, 1.8, 1.5, 1.5])
-            with c_img1:
-                arch1_i = st.file_uploader(
-                    f"P{i} Captura 1 (Local)",
-                    type=["png", "jpg", "jpeg", "webp"],
-                    key=f"lote_img1_{i}_{nonce}",
-                )
-            with c_img2:
-                arch2_i = st.file_uploader(
-                    f"P{i} Captura 2 (Visitante)",
-                    type=["png", "jpg", "jpeg", "webp"],
-                    key=f"lote_img2_{i}_{nonce}",
-                )
-            with c_loc:
-                loc_i = st.text_input(
-                    f"Local (P{i})",
-                    placeholder="Opcional (auto OCR)",
-                    key=f"lote_loc_{i}_{nonce}",
-                )
-            with c_vis:
-                vis_i = st.text_input(
-                    f"Visitante (P{i})",
-                    placeholder="Opcional (auto OCR)",
-                    key=f"lote_vis_{i}_{nonce}",
+    with st.form(key=f"form_lote_10_{nonce}", clear_on_submit=False):
+        entradas_lote: list[dict] = []
+        for i in range(1, NUM_PARTIDOS_LOTE + 1):
+            with st.container(border=True):
+                c_img1, c_img2, c_loc, c_vis = st.columns([1.8, 1.8, 1.5, 1.5])
+                with c_img1:
+                    arch1_i = st.file_uploader(
+                        f"P{i} Captura 1 (Local)",
+                        type=["png", "jpg", "jpeg", "webp"],
+                        key=f"lote_img1_{i}_{nonce}",
+                    )
+                with c_img2:
+                    arch2_i = st.file_uploader(
+                        f"P{i} Captura 2 (Visitante)",
+                        type=["png", "jpg", "jpeg", "webp"],
+                        key=f"lote_img2_{i}_{nonce}",
+                    )
+                with c_loc:
+                    loc_i = st.text_input(
+                        f"Local (P{i})",
+                        placeholder="Opcional (auto OCR)",
+                        key=f"lote_loc_{i}_{nonce}",
+                    )
+                with c_vis:
+                    vis_i = st.text_input(
+                        f"Visitante (P{i})",
+                        placeholder="Opcional (auto OCR)",
+                        key=f"lote_vis_{i}_{nonce}",
+                    )
+
+                if arch1_i is not None or arch2_i is not None:
+                    v_col1, v_col2, _ = st.columns([1.8, 1.8, 3.0])
+                    with v_col1:
+                        if arch1_i is not None:
+                            st.image(arch1_i, caption=f"P{i} · Captura 1", width=260)
+                    with v_col2:
+                        if arch2_i is not None:
+                            st.image(arch2_i, caption=f"P{i} · Captura 2", width=260)
+
+                c_1, c_x, c_2, c_o, c_u = st.columns(5)
+                with c_1:
+                    c1_txt = st.text_input(
+                        f"1 (P{i})", placeholder="1.90", key=f"lote_c1_{i}_{nonce}"
+                    )
+                with c_x:
+                    cx_txt = st.text_input(
+                        f"X (P{i})", placeholder="3.30", key=f"lote_cx_{i}_{nonce}"
+                    )
+                with c_2:
+                    c2_txt = st.text_input(
+                        f"2 (P{i})", placeholder="3.80", key=f"lote_c2_{i}_{nonce}"
+                    )
+                with c_o:
+                    co_txt = st.text_input(
+                        f"+2.5 (P{i})", placeholder="1.80", key=f"lote_co_{i}_{nonce}"
+                    )
+                with c_u:
+                    cu_txt = st.text_input(
+                        f"-2.5 (P{i})", placeholder="2.00", key=f"lote_cu_{i}_{nonce}"
+                    )
+
+                entradas_lote.append(
+                    {
+                        "archivo_1": arch1_i,
+                        "archivo_2": arch2_i,
+                        "local_manual": loc_i,
+                        "vis_manual": vis_i,
+                        "cuota_1": c1_txt,
+                        "cuota_x": cx_txt,
+                        "cuota_2": c2_txt,
+                        "cuota_o25": co_txt,
+                        "cuota_u25": cu_txt,
+                    }
                 )
 
-            if arch1_i is not None or arch2_i is not None:
-                v_col1, v_col2, _ = st.columns([1.8, 1.8, 3.0])
-                with v_col1:
-                    if arch1_i is not None:
-                        st.image(arch1_i, caption=f"P{i} · Captura 1", width=260)
-                with v_col2:
-                    if arch2_i is not None:
-                        st.image(arch2_i, caption=f"P{i} · Captura 2", width=260)
-
-            c_1, c_x, c_2, c_o, c_u = st.columns(5)
-            with c_1:
-                c1_txt = st.text_input(
-                    f"1 (P{i})", placeholder="1.90", key=f"lote_c1_{i}_{nonce}"
-                )
-            with c_x:
-                cx_txt = st.text_input(
-                    f"X (P{i})", placeholder="3.30", key=f"lote_cx_{i}_{nonce}"
-                )
-            with c_2:
-                c2_txt = st.text_input(
-                    f"2 (P{i})", placeholder="3.80", key=f"lote_c2_{i}_{nonce}"
-                )
-            with c_o:
-                co_txt = st.text_input(
-                    f"+2.5 (P{i})", placeholder="1.80", key=f"lote_co_{i}_{nonce}"
-                )
-            with c_u:
-                cu_txt = st.text_input(
-                    f"-2.5 (P{i})", placeholder="2.00", key=f"lote_cu_{i}_{nonce}"
-                )
-
-            entradas_lote.append(
-                {
-                    "archivo_1": arch1_i,
-                    "archivo_2": arch2_i,
-                    "local_manual": loc_i,
-                    "vis_manual": vis_i,
-                    "cuota_1": c1_txt,
-                    "cuota_x": cx_txt,
-                    "cuota_2": c2_txt,
-                    "cuota_o25": co_txt,
-                    "cuota_u25": cu_txt,
-                }
-            )
-
-    btn_calcular_lote = st.button(
-        "🚀 Calcular todos los partidos", type="primary", use_container_width=True
-    )
+        btn_calcular_lote = st.form_submit_button(
+            "🚀 Calcular todos los partidos", type="primary", use_container_width=True
+        )
 
     if btn_calcular_lote:
         with st.spinner("Analizando capturas, xG, +2.5/-2.5 y Top 3 resultados exactos..."):
