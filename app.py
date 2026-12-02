@@ -565,7 +565,6 @@ def recortar_columna_marcadores(imagen: Image.Image) -> Image.Image:
     """Prepara una captura recortada de marcadores (o toma la franja derecha si es pantalla completa)."""
     img = imagen.convert("RGB")
     w, h = img.size
-    # Si la imagen ya es estrecha o vertical (recorte de columna), se usa completa con margen
     if w < int(h * 0.65) or max(w, h) <= 900:
         recorte = ImageOps.expand(img, border=24, fill=(255, 255, 255))
     else:
@@ -651,6 +650,78 @@ def ejecutar_ocr_columna_marcadores(img_bytes: bytes) -> str:
     if err:
         registrar_aviso_ocr(err)
     return texto
+
+
+def extraer_gf_gc_de_captura(texto_ocr: str, nombre_equipo: str = "") -> dict | None:
+    """Extrae GF y GC (promedios o calculados desde G:GC y PJ) de una captura."""
+    if not texto_ocr or not texto_ocr.strip():
+        return None
+
+    tokens_eq = [
+        t
+        for t in re.findall(r"[a-z]{3,}", normalizar_texto(nombre_equipo))
+        if t not in {"fc", "cd", "csd", "cf", "ud", "atl", "ind", "club", "deportes"}
+    ]
+
+    lineas_filtradas: list[str] = []
+    for linea in texto_ocr.splitlines():
+        l_limpia = linea.strip()
+        if not l_limpia:
+            continue
+        if tokens_eq and any(tok in normalizar_texto(l_limpia) for tok in tokens_eq):
+            lineas_filtradas.append(l_limpia)
+
+    pool_lineas = lineas_filtradas if lineas_filtradas else [l.strip() for l in texto_ocr.splitlines() if l.strip()]
+    texto_objetivo = "\n".join(pool_lineas)
+
+    # 1. Buscar pareja separada por :, / o - (ej. 35:9, 34:12, 1.40 / 1.70, 0.80 - 2.20)
+    m_par = re.search(
+        r"(?<![A-Za-z0-9])(\d+(?:[.,]\d+)?)\s*[:/]\s*(\d+(?:[.,]\d+)?)(?![A-Za-z0-9])",
+        texto_objetivo,
+    )
+    if not m_par:
+        m_par = re.search(
+            r"(?<![A-Za-z0-9])(\d+(?:[.,]\d+)?)\s*[-–]\s*(\d+(?:[.,]\d+)?)(?![A-Za-z0-9])",
+            texto_objetivo,
+        )
+
+    if not m_par:
+        return None
+
+    gf_raw = float(m_par.group(1).replace(",", "."))
+    gc_raw = float(m_par.group(2).replace(",", "."))
+
+    # Intentar detectar PJ (partidos jugados) en la misma línea o bloque
+    pj = 0
+    for linea in pool_lineas:
+        nums_int = [int(x) for x in re.findall(r"\b(\d{1,2})\b", linea)]
+        # Excluir los números que forman parte de gf_raw:gc_raw si son enteros
+        candidatos_pj = [n for n in nums_int if 1 <= n <= 60]
+        if len(candidatos_pj) >= 2:
+            # En tablas tipo "# Equipo PJ G E P GF:GC DG PTS", PJ suele ser el primer entero tras el nombre o antes de G/E/P
+            for n in candidatos_pj:
+                if 3 <= n <= 50 and float(n) != gf_raw and float(n) != gc_raw:
+                    pj = n
+                    break
+            if pj:
+                break
+
+    if gf_raw > 6.0 or gc_raw > 6.0:
+        divisor = pj if pj >= 1 else 10
+        gf_prom = round(min(4.50, max(0.20, gf_raw / divisor)), 2)
+        gc_prom = round(min(4.50, max(0.20, gc_raw / divisor)), 2)
+        origen = f"tabla ({gf_raw:g}:{gc_raw:g} / {divisor} PJ)"
+    else:
+        gf_prom = round(min(4.50, max(0.20, gf_raw)), 2)
+        gc_prom = round(min(4.50, max(0.20, gc_raw)), 2)
+        origen = f"directo ({gf_raw:.2f} / {gc_raw:.2f})"
+
+    return {
+        "gf": gf_prom,
+        "gc": gc_prom,
+        "origen": origen,
+        "raw": texto_ocr.strip(),
+    }
 
 
 def _linea_es_fecha_o_hora(linea: str) -> bool:
@@ -896,7 +967,9 @@ def _resumen_bloque_equipo(texto_bloque: str, parejas_bloque: list[tuple[int, in
     }
 
 
-def extraer_resultados_captura(texto_ocr: str, texto_columna: str = "") -> dict:
+def extraer_resultados_captura(
+    texto_ocr: str, texto_columna: str = "", texto_gfgc: str = "", nombre_equipo: str = ""
+) -> dict:
     parejas_full = _extraer_parejas_de_texto(texto_ocr, limite=10)
     parejas_col = _extraer_parejas_de_texto(texto_columna, limite=10)
 
@@ -906,30 +979,30 @@ def extraer_resultados_captura(texto_ocr: str, texto_columna: str = "") -> dict:
         parejas = parejas_full
 
     total = len(parejas)
-    if total == 0:
-        return {
-            "marcadores": [],
-            "total": 0,
-            "pct_over": None,
-            "pct_under": None,
-            "gf_prom": None,
-            "gc_prom": None,
-            "parejas": [],
-            "raw_ocr": texto_ocr.strip(),
-            "raw_columna": texto_columna.strip(),
-        }
+    resumen = _resumen_bloque_equipo(texto_ocr, parejas) if total > 0 else {
+        "gf": None,
+        "gc": None,
+        "pct_over": None,
+        "pct_under": None,
+        "marcadores": [],
+    }
 
-    resumen = _resumen_bloque_equipo(texto_ocr, parejas)
+    gfgc_info = extraer_gf_gc_de_captura(texto_gfgc, nombre_equipo=nombre_equipo)
+    gf_final = gfgc_info["gf"] if gfgc_info else resumen["gf"]
+    gc_final = gfgc_info["gc"] if gfgc_info else resumen["gc"]
+
     return {
         "marcadores": resumen["marcadores"],
         "total": total,
         "pct_over": resumen["pct_over"],
         "pct_under": resumen["pct_under"],
-        "gf_prom": resumen["gf"],
-        "gc_prom": resumen["gc"],
+        "gf_prom": gf_final,
+        "gc_prom": gc_final,
+        "gfgc_origen": gfgc_info["origen"] if gfgc_info else "marcadores/defecto",
         "parejas": parejas,
         "raw_ocr": texto_ocr.strip(),
         "raw_columna": texto_columna.strip(),
+        "raw_gfgc": texto_gfgc.strip(),
     }
 
 
@@ -1083,18 +1156,24 @@ def extraer_datos_captura_lote(
     texto_col_1: str = "",
     texto_ocr_2: str = "",
     texto_col_2: str = "",
+    texto_gfgc_1: str = "",
+    texto_gfgc_2: str = "",
+    nombre_local: str = "",
+    nombre_vis: str = "",
 ) -> dict:
     texto_combinado = "\n".join(t for t in (texto_ocr_1, texto_ocr_2) if t.strip())
     local_sug, vis_sug = sugerir_equipos_candidatos(texto_combinado)
+    nom_l_ref = nombre_local or local_sug
+    nom_v_ref = nombre_vis or vis_sug
 
     r1 = (
-        extraer_resultados_captura(texto_ocr_1, texto_col_1)
-        if texto_ocr_1.strip() or texto_col_1.strip()
+        extraer_resultados_captura(texto_ocr_1, texto_col_1, texto_gfgc_1, nom_l_ref)
+        if any(x.strip() for x in (texto_ocr_1, texto_col_1, texto_gfgc_1))
         else None
     )
     r2 = (
-        extraer_resultados_captura(texto_ocr_2, texto_col_2)
-        if texto_ocr_2.strip() or texto_col_2.strip()
+        extraer_resultados_captura(texto_ocr_2, texto_col_2, texto_gfgc_2, nom_v_ref)
+        if any(x.strip() for x in (texto_ocr_2, texto_col_2, texto_gfgc_2))
         else None
     )
 
@@ -1120,6 +1199,10 @@ def extraer_datos_captura_lote(
         raw_col = (
             f"--- COLUMNA LOCAL ---\n{texto_col_1.strip()}\n\n--- COLUMNA VISITANTE ---\n{texto_col_2.strip()}"
         ).strip()
+        raw_gfgc = (
+            f"--- GF/GC LOCAL ({r1['gfgc_origen']}) ---\n{texto_gfgc_1.strip()}\n\n"
+            f"--- GF/GC VISITANTE ({r2['gfgc_origen']}) ---\n{texto_gfgc_2.strip()}"
+        ).strip()
         return {
             "local": local_sug,
             "visitante": vis_sug,
@@ -1137,11 +1220,16 @@ def extraer_datos_captura_lote(
             "marcadores_vis": res_v["marcadores"],
             "raw_ocr": raw_ocr,
             "raw_columna": raw_col,
+            "raw_gfgc": raw_gfgc,
         }
 
-    if r1 is not None and r1["total"] > 0:
+    if r1 is not None and (r1["total"] > 0 or r1["gf_prom"] is not None):
         p_l = r1["parejas"][:10]
         res_l = _resumen_bloque_equipo(texto_ocr_1, p_l)
+        if r1["gf_prom"] is not None:
+            res_l["gf"] = r1["gf_prom"]
+        if r1["gc_prom"] is not None:
+            res_l["gc"] = r1["gc_prom"]
         res_v = {
             "gf": max(0.45, round(res_l["gc"] * 0.90 + 0.05, 2)),
             "gc": max(0.45, round(res_l["gf"] * 0.90 + 0.05, 2)),
@@ -1166,11 +1254,16 @@ def extraer_datos_captura_lote(
             "marcadores_vis": [],
             "raw_ocr": texto_ocr_1.strip(),
             "raw_columna": texto_col_1.strip(),
+            "raw_gfgc": texto_gfgc_1.strip(),
         }
 
-    if r2 is not None and r2["total"] > 0:
+    if r2 is not None and (r2["total"] > 0 or r2["gf_prom"] is not None):
         p_v = r2["parejas"][:10]
         res_v = _resumen_bloque_equipo(texto_ocr_2, p_v)
+        if r2["gf_prom"] is not None:
+            res_v["gf"] = r2["gf_prom"]
+        if r2["gc_prom"] is not None:
+            res_v["gc"] = r2["gc_prom"]
         res_l = {
             "gf": max(0.45, round(res_v["gc"] * 0.90 + 0.05, 2)),
             "gc": max(0.45, round(res_v["gf"] * 0.90 + 0.05, 2)),
@@ -1195,6 +1288,7 @@ def extraer_datos_captura_lote(
             "marcadores_vis": res_v["marcadores"],
             "raw_ocr": texto_ocr_2.strip(),
             "raw_columna": texto_col_2.strip(),
+            "raw_gfgc": texto_gfgc_2.strip(),
         }
 
     return {
@@ -1214,6 +1308,7 @@ def extraer_datos_captura_lote(
         "marcadores_vis": [],
         "raw_ocr": texto_combinado.strip(),
         "raw_columna": "\n".join(t for t in (texto_col_1, texto_col_2) if t.strip()).strip(),
+        "raw_gfgc": "\n".join(t for t in (texto_gfgc_1, texto_gfgc_2) if t.strip()).strip(),
     }
 
 
@@ -1715,23 +1810,27 @@ def renderizar_resultado_rapido(
 
     with st.expander("Detalle completo (OCR, % equipos y filtros)", expanded=False):
         st.markdown(f"**{partido_label}**")
-        if ocr_res_1.get("total", 0) > 0:
+        if ocr_res_1.get("total", 0) > 0 or ocr_res_1.get("gf_prom") is not None:
             st.caption(
-                f"Local ({ocr_res_1['total']}): {', '.join(ocr_res_1['marcadores'])} → "
-                f"GF {ocr_res_1.get('gf_prom', 0):.2f} / GC {ocr_res_1.get('gc_prom', 0):.2f} · "
-                f"{ocr_res_1['pct_over']:.0f}% +2.5 / {ocr_res_1['pct_under']:.0f}% -2.5"
+                f"Local: {', '.join(ocr_res_1.get('marcadores') or []) or 'sin marcadores'} → "
+                f"GF {ocr_res_1.get('gf_prom', 0):.2f} / GC {ocr_res_1.get('gc_prom', 0):.2f} "
+                f"[{ocr_res_1.get('gfgc_origen', '')}]"
             )
+        if ocr_res_1.get("raw_gfgc"):
+            st.text_area("OCR GF/GC Local (raw)", value=ocr_res_1["raw_gfgc"], height=85)
         if ocr_res_1.get("raw_columna"):
             st.text_area("OCR Columna Local (raw)", value=ocr_res_1["raw_columna"], height=95)
         if ocr_res_1.get("raw_ocr"):
             st.text_area("OCR Completo Local (raw)", value=ocr_res_1["raw_ocr"], height=115)
 
-        if ocr_res_2.get("total", 0) > 0:
+        if ocr_res_2.get("total", 0) > 0 or ocr_res_2.get("gf_prom") is not None:
             st.caption(
-                f"Visitante ({ocr_res_2['total']}): {', '.join(ocr_res_2['marcadores'])} → "
-                f"GF {ocr_res_2.get('gf_prom', 0):.2f} / GC {ocr_res_2.get('gc_prom', 0):.2f} · "
-                f"{ocr_res_2['pct_over']:.0f}% +2.5 / {ocr_res_2['pct_under']:.0f}% -2.5"
+                f"Visitante: {', '.join(ocr_res_2.get('marcadores') or []) or 'sin marcadores'} → "
+                f"GF {ocr_res_2.get('gf_prom', 0):.2f} / GC {ocr_res_2.get('gc_prom', 0):.2f} "
+                f"[{ocr_res_2.get('gfgc_origen', '')}]"
             )
+        if ocr_res_2.get("raw_gfgc"):
+            st.text_area("OCR GF/GC Visitante (raw)", value=ocr_res_2["raw_gfgc"], height=85)
         if ocr_res_2.get("raw_columna"):
             st.text_area("OCR Columna Visitante (raw)", value=ocr_res_2["raw_columna"], height=95)
         if ocr_res_2.get("raw_ocr"):
@@ -1759,6 +1858,8 @@ def procesar_lote_10_partidos(
     for idx, fila in enumerate(filas_entrada, start=1):
         archivo_1 = fila.get("archivo_1")
         archivo_2 = fila.get("archivo_2")
+        archivo_gfgc_1 = fila.get("archivo_gfgc_1")
+        archivo_gfgc_2 = fila.get("archivo_gfgc_2")
         local_manual = (fila.get("local_manual") or "").strip()
         vis_manual = (fila.get("vis_manual") or "").strip()
         cuota_1 = parsear_cuota(fila.get("cuota_1", ""))
@@ -1770,6 +1871,8 @@ def procesar_lote_10_partidos(
         if (
             archivo_1 is None
             and archivo_2 is None
+            and archivo_gfgc_1 is None
+            and archivo_gfgc_2 is None
             and not local_manual
             and not vis_manual
             and not any([cuota_1, cuota_x, cuota_2, cuota_o25, cuota_u25])
@@ -1793,13 +1896,17 @@ def procesar_lote_10_partidos(
             "marcadores_vis": [],
             "raw_ocr": "",
             "raw_columna": "",
+            "raw_gfgc": "",
         }
 
-        if archivo_1 is not None or archivo_2 is not None:
+        if any(x is not None for x in (archivo_1, archivo_2, archivo_gfgc_1, archivo_gfgc_2)):
             t_full_1 = ""
             t_col_1 = ""
             t_full_2 = ""
             t_col_2 = ""
+            t_gfgc_1 = ""
+            t_gfgc_2 = ""
+
             if archivo_1 is not None:
                 raw_1 = archivo_1.getvalue()
                 t_full_1 = ejecutar_ocr_bytes(raw_1, psm=psm)
@@ -1808,9 +1915,20 @@ def procesar_lote_10_partidos(
                 raw_2 = archivo_2.getvalue()
                 t_full_2 = ejecutar_ocr_bytes(raw_2, psm=psm)
                 t_col_2 = ejecutar_ocr_columna_marcadores(raw_2)
+            if archivo_gfgc_1 is not None:
+                t_gfgc_1 = ejecutar_ocr_bytes(archivo_gfgc_1.getvalue(), psm=psm)
+            if archivo_gfgc_2 is not None:
+                t_gfgc_2 = ejecutar_ocr_bytes(archivo_gfgc_2.getvalue(), psm=psm)
 
             extraido = extraer_datos_captura_lote(
-                t_full_1, t_col_1, t_full_2, t_col_2
+                t_full_1,
+                t_col_1,
+                t_full_2,
+                t_col_2,
+                t_gfgc_1,
+                t_gfgc_2,
+                nombre_local=local_manual,
+                nombre_vis=vis_manual,
             )
             datos_ocr.update(extraido)
             datos_ocr["local"] = local_manual or (datos_ocr["local"] or f"Local {idx}")
@@ -2039,7 +2157,7 @@ def encolar_estadisticas_desde_api(
 
 top_h1, top_h2 = st.columns([4, 1])
 with top_h1:
-    st.title("⚽ Detector +2.5 / -2.5 (OCR Capturas Local / Visitante)")
+    st.title("⚽ Detector +2.5 / -2.5 (OCR Capturas + GF/GC)")
 with top_h2:
     st.button("🧹 Limpiar", on_click=limpiar_todo_estado, use_container_width=True)
 
@@ -2090,12 +2208,12 @@ with st.expander("Ajustes API, OCR y filtros", expanded=False):
             st.cache_data.clear()
 
 tab_lote, tab_simple = st.tabs(
-    ["📦 Lote de 10 partidos (2 capturas)", "🎯 Partido único (2 capturas)"]
+    ["📦 Lote de 10 partidos", "🎯 Partido único"]
 )
 
 with tab_lote:
     st.markdown(
-        f"Sube la captura recortada del **Local** y la del **Visitante** en cada partido "
+        f"Sube la captura de los 10 partidos y/o de **GF/GC** del **Local** y del **Visitante** "
         f"(hasta **{NUM_PARTIDOS_LOTE} partidos**), rellena las cuotas **1X2** de Winamax "
         "(y opcionalmente `+2.5` / `-2.5`) y pulsa **Calcular todos los partidos**."
     )
@@ -2130,14 +2248,34 @@ with tab_lote:
                         key=f"lote_vis_{i}_{nonce}",
                     )
 
-                if arch1_i is not None or arch2_i is not None:
-                    v_col1, v_col2, _ = st.columns([1.8, 1.8, 3.0])
+                g_c1, g_c2, _ = st.columns([1.8, 1.8, 3.0])
+                with g_c1:
+                    gfgc1_i = st.file_uploader(
+                        f"P{i} Captura GF/GC Local",
+                        type=["png", "jpg", "jpeg", "webp"],
+                        key=f"lote_gfgc1_{i}_{nonce}",
+                    )
+                with g_c2:
+                    gfgc2_i = st.file_uploader(
+                        f"P{i} Captura GF/GC Visitante",
+                        type=["png", "jpg", "jpeg", "webp"],
+                        key=f"lote_gfgc2_{i}_{nonce}",
+                    )
+
+                if any(x is not None for x in (arch1_i, arch2_i, gfgc1_i, gfgc2_i)):
+                    v_col1, v_col2, v_col3, v_col4 = st.columns(4)
                     with v_col1:
                         if arch1_i is not None:
-                            st.image(arch1_i, caption=f"P{i} · Local", width=220)
+                            st.image(arch1_i, caption=f"P{i} · Local 10p", width=180)
                     with v_col2:
                         if arch2_i is not None:
-                            st.image(arch2_i, caption=f"P{i} · Visitante", width=220)
+                            st.image(arch2_i, caption=f"P{i} · Vis 10p", width=180)
+                    with v_col3:
+                        if gfgc1_i is not None:
+                            st.image(gfgc1_i, caption=f"P{i} · GF/GC Local", width=180)
+                    with v_col4:
+                        if gfgc2_i is not None:
+                            st.image(gfgc2_i, caption=f"P{i} · GF/GC Vis", width=180)
 
                 c_1, c_x, c_2, c_o, c_u = st.columns(5)
                 with c_1:
@@ -2165,6 +2303,8 @@ with tab_lote:
                     {
                         "archivo_1": arch1_i,
                         "archivo_2": arch2_i,
+                        "archivo_gfgc_1": gfgc1_i,
+                        "archivo_gfgc_2": gfgc2_i,
                         "local_manual": loc_i,
                         "vis_manual": vis_i,
                         "cuota_1": c1_txt,
@@ -2180,7 +2320,7 @@ with tab_lote:
         )
 
     if btn_calcular_lote:
-        with st.spinner("Leyendo capturas con OCR, calculando xG, +2.5/-2.5 y Top 3..."):
+        with st.spinner("Leyendo capturas con OCR, GF/GC, xG, +2.5/-2.5 y Top 3..."):
             st.session_state["resultados_lote_10"] = procesar_lote_10_partidos(
                 filas_entrada=entradas_lote,
                 psm=psm,
@@ -2246,6 +2386,13 @@ with tab_lote:
                     f"Visitante ({len(d_ocr.get('marcadores_vis') or [])}): {marc_v_txt} → "
                     f"GF/GC {d_ocr['gf_vis']:.2f}/{d_ocr['gc_vis']:.2f} ({d_ocr['pct_over_vis']:.0f}% +2.5)"
                 )
+                if d_ocr.get("raw_gfgc"):
+                    st.text_area(
+                        f"OCR GF/GC P{item['n']} (raw)",
+                        value=d_ocr["raw_gfgc"],
+                        height=85,
+                        key=f"raw_gfgc_p{item['n']}_{nonce}",
+                    )
                 if d_ocr.get("raw_columna"):
                     st.text_area(
                         f"OCR Columnas P{item['n']} (raw)",
@@ -2271,25 +2418,43 @@ with tab_simple:
             type=["png", "jpg", "jpeg", "webp"],
             key=f"uploader_local_{nonce}",
         )
+        archivo_gfgc_local = st.file_uploader(
+            "Captura GF/GC Local",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"uploader_gfgc_local_{nonce}",
+        )
     with cap_col2:
         archivo_visitante = st.file_uploader(
             "Captura Visitante (últimos 10 partidos)",
             type=["png", "jpg", "jpeg", "webp"],
             key=f"uploader_visitante_{nonce}",
         )
+        archivo_gfgc_visitante = st.file_uploader(
+            "Captura GF/GC Visitante",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"uploader_gfgc_visitante_{nonce}",
+        )
 
-    prev_1, prev_2 = st.columns(2)
+    prev_1, prev_2, prev_3, prev_4 = st.columns(4)
     with prev_1:
         if archivo_local is not None:
-            st.image(archivo_local, caption="Captura Local", width=260)
+            st.image(archivo_local, caption="Local 10p", width=180)
     with prev_2:
+        if archivo_gfgc_local is not None:
+            st.image(archivo_gfgc_local, caption="GF/GC Local", width=180)
+    with prev_3:
         if archivo_visitante is not None:
-            st.image(archivo_visitante, caption="Captura Visitante", width=260)
+            st.image(archivo_visitante, caption="Visitante 10p", width=180)
+    with prev_4:
+        if archivo_gfgc_visitante is not None:
+            st.image(archivo_gfgc_visitante, caption="GF/GC Visitante", width=180)
 
     texto_ocr_1 = ""
     texto_ocr_2 = ""
     texto_col_1 = ""
     texto_col_2 = ""
+    texto_gfgc_1 = ""
+    texto_gfgc_2 = ""
     ocr_res_1: dict = {
         "marcadores": [],
         "total": 0,
@@ -2297,8 +2462,10 @@ with tab_simple:
         "pct_under": None,
         "gf_prom": None,
         "gc_prom": None,
+        "gfgc_origen": "",
         "raw_ocr": "",
         "raw_columna": "",
+        "raw_gfgc": "",
     }
     ocr_res_2: dict = {
         "marcadores": [],
@@ -2307,47 +2474,69 @@ with tab_simple:
         "pct_under": None,
         "gf_prom": None,
         "gc_prom": None,
+        "gfgc_origen": "",
         "raw_ocr": "",
         "raw_columna": "",
+        "raw_gfgc": "",
     }
     local_sugerido = ""
     visitante_sugerido = ""
-    archivo_principal = archivo_local or archivo_visitante
+    archivo_principal = (
+        archivo_local or archivo_visitante or archivo_gfgc_local or archivo_gfgc_visitante
+    )
 
-    if archivo_local is not None or archivo_visitante is not None:
+    if any(
+        x is not None
+        for x in (archivo_local, archivo_visitante, archivo_gfgc_local, archivo_gfgc_visitante)
+    ):
         if archivo_local is not None:
             raw_l = archivo_local.getvalue()
             texto_ocr_1 = ejecutar_ocr_bytes(raw_l, psm=psm)
             texto_col_1 = ejecutar_ocr_columna_marcadores(raw_l)
-            ocr_res_1 = extraer_resultados_captura(texto_ocr_1, texto_col_1)
+        if archivo_gfgc_local is not None:
+            texto_gfgc_1 = ejecutar_ocr_bytes(archivo_gfgc_local.getvalue(), psm=psm)
+
         if archivo_visitante is not None:
             raw_v = archivo_visitante.getvalue()
             texto_ocr_2 = ejecutar_ocr_bytes(raw_v, psm=psm)
             texto_col_2 = ejecutar_ocr_columna_marcadores(raw_v)
-            ocr_res_2 = extraer_resultados_captura(texto_ocr_2, texto_col_2)
+        if archivo_gfgc_visitante is not None:
+            texto_gfgc_2 = ejecutar_ocr_bytes(archivo_gfgc_visitante.getvalue(), psm=psm)
 
-        firma_ocr = f"{nonce}_{texto_ocr_1}_{texto_ocr_2}_{texto_col_1}_{texto_col_2}"
-        if st.session_state.get("ultimo_ocr_pct_sync") != firma_ocr:
-            if ocr_res_1.get("total", 0) >= 3:
-                if ocr_res_1.get("pct_over") is not None:
-                    st.session_state[f"pct_over_local_10_{nonce}"] = float(ocr_res_1["pct_over"])
-                    st.session_state[f"pct_under_local_10_{nonce}"] = float(ocr_res_1["pct_under"])
-                if ocr_res_1.get("gf_prom") is not None:
-                    st.session_state[f"gf_local_10_{nonce}"] = float(ocr_res_1["gf_prom"])
-                if ocr_res_1.get("gc_prom") is not None:
-                    st.session_state[f"gc_local_10_{nonce}"] = float(ocr_res_1["gc_prom"])
-            if ocr_res_2.get("total", 0) >= 3:
-                if ocr_res_2.get("pct_over") is not None:
-                    st.session_state[f"pct_over_vis_10_{nonce}"] = float(ocr_res_2["pct_over"])
-                    st.session_state[f"pct_under_vis_10_{nonce}"] = float(ocr_res_2["pct_under"])
-                if ocr_res_2.get("gf_prom") is not None:
-                    st.session_state[f"gf_vis_10_{nonce}"] = float(ocr_res_2["gf_prom"])
-                if ocr_res_2.get("gc_prom") is not None:
-                    st.session_state[f"gc_vis_10_{nonce}"] = float(ocr_res_2["gc_prom"])
-            st.session_state["ultimo_ocr_pct_sync"] = firma_ocr
-
-        texto_ocr_combinado = "\n".join(t for t in (texto_ocr_1, texto_ocr_2) if t.strip())
+        texto_ocr_combinado = "\n".join(
+            t for t in (texto_ocr_1, texto_ocr_2, texto_gfgc_1, texto_gfgc_2) if t.strip()
+        )
         local_sugerido, visitante_sugerido = sugerir_equipos_candidatos(texto_ocr_combinado)
+
+        ocr_res_1 = extraer_resultados_captura(
+            texto_ocr_1, texto_col_1, texto_gfgc_1, nombre_equipo=local_sugerido
+        )
+        ocr_res_2 = extraer_resultados_captura(
+            texto_ocr_2, texto_col_2, texto_gfgc_2, nombre_equipo=visitante_sugerido
+        )
+
+        firma_ocr = (
+            f"{nonce}_{texto_ocr_1}_{texto_ocr_2}_{texto_col_1}_{texto_col_2}_"
+            f"{texto_gfgc_1}_{texto_gfgc_2}"
+        )
+        if st.session_state.get("ultimo_ocr_pct_sync") != firma_ocr:
+            if ocr_res_1.get("total", 0) >= 3 and ocr_res_1.get("pct_over") is not None:
+                st.session_state[f"pct_over_local_10_{nonce}"] = float(ocr_res_1["pct_over"])
+                st.session_state[f"pct_under_local_10_{nonce}"] = float(ocr_res_1["pct_under"])
+            if ocr_res_1.get("gf_prom") is not None:
+                st.session_state[f"gf_local_10_{nonce}"] = float(ocr_res_1["gf_prom"])
+            if ocr_res_1.get("gc_prom") is not None:
+                st.session_state[f"gc_local_10_{nonce}"] = float(ocr_res_1["gc_prom"])
+
+            if ocr_res_2.get("total", 0) >= 3 and ocr_res_2.get("pct_over") is not None:
+                st.session_state[f"pct_over_vis_10_{nonce}"] = float(ocr_res_2["pct_over"])
+                st.session_state[f"pct_under_vis_10_{nonce}"] = float(ocr_res_2["pct_under"])
+            if ocr_res_2.get("gf_prom") is not None:
+                st.session_state[f"gf_vis_10_{nonce}"] = float(ocr_res_2["gf_prom"])
+            if ocr_res_2.get("gc_prom") is not None:
+                st.session_state[f"gc_vis_10_{nonce}"] = float(ocr_res_2["gc_prom"])
+
+            st.session_state["ultimo_ocr_pct_sync"] = firma_ocr
 
     api_key_activa = obtener_api_key(api_key_input)
 
