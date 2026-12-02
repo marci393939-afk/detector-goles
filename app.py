@@ -652,29 +652,48 @@ def ejecutar_ocr_columna_marcadores(img_bytes: bytes) -> str:
     return texto
 
 
-def extraer_gf_gc_de_captura(texto_ocr: str, nombre_equipo: str = "") -> dict | None:
-    """Extrae GF y GC (promedios o calculados desde G:GC y PJ) de una captura."""
-    if not texto_ocr or not texto_ocr.strip():
-        return None
+def _seleccionar_lineas_fila_equipo(texto_ocr: str, nombre_equipo: str) -> list[str]:
+    lineas_utiles = [l.strip() for l in texto_ocr.splitlines() if l.strip()]
+    if not lineas_utiles:
+        return []
 
     tokens_eq = [
         t
         for t in re.findall(r"[a-z]{3,}", normalizar_texto(nombre_equipo))
-        if t not in {"fc", "cd", "csd", "cf", "ud", "atl", "ind", "club", "deportes"}
+        if t not in {"fc", "cd", "csd", "cf", "ud", "atl", "ind", "club", "deportes", "sp"}
     ]
+    if not tokens_eq:
+        return lineas_utiles
 
-    lineas_filtradas: list[str] = []
-    for linea in texto_ocr.splitlines():
-        l_limpia = linea.strip()
-        if not l_limpia:
-            continue
-        if tokens_eq and any(tok in normalizar_texto(l_limpia) for tok in tokens_eq):
-            lineas_filtradas.append(l_limpia)
+    coincidentes: list[str] = []
+    for idx, linea in enumerate(lineas_utiles):
+        n_linea = normalizar_texto(linea)
+        if any(tok in n_linea for tok in tokens_eq):
+            coincidentes.append(linea)
+            if idx + 1 < len(lineas_utiles) and re.search(r"\d", lineas_utiles[idx + 1]):
+                coincidentes.append(lineas_utiles[idx + 1])
 
-    pool_lineas = lineas_filtradas if lineas_filtradas else [l.strip() for l in texto_ocr.splitlines() if l.strip()]
+    if coincidentes:
+        con_par = [
+            l
+            for l in coincidentes
+            if re.search(
+                r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?\s*[:/]\s*\d+(?:[.,]\d+)?(?![A-Za-z0-9])", l
+            )
+        ]
+        return con_par if con_par else coincidentes
+
+    return lineas_utiles
+
+
+def extraer_gf_gc_de_captura(texto_ocr: str, nombre_equipo: str = "") -> dict | None:
+    """Extrae GF y GC (promedios o calculados desde G:GC y PJ) de la fila del equipo."""
+    if not texto_ocr or not texto_ocr.strip():
+        return None
+
+    pool_lineas = _seleccionar_lineas_fila_equipo(texto_ocr, nombre_equipo)
     texto_objetivo = "\n".join(pool_lineas)
 
-    # 1. Buscar pareja separada por :, / o - (ej. 35:9, 34:12, 1.40 / 1.70, 0.80 - 2.20)
     m_par = re.search(
         r"(?<![A-Za-z0-9])(\d+(?:[.,]\d+)?)\s*[:/]\s*(\d+(?:[.,]\d+)?)(?![A-Za-z0-9])",
         texto_objetivo,
@@ -691,16 +710,19 @@ def extraer_gf_gc_de_captura(texto_ocr: str, nombre_equipo: str = "") -> dict | 
     gf_raw = float(m_par.group(1).replace(",", "."))
     gc_raw = float(m_par.group(2).replace(",", "."))
 
-    # Intentar detectar PJ (partidos jugados) en la misma línea o bloque
     pj = 0
-    for linea in pool_lineas:
-        nums_int = [int(x) for x in re.findall(r"\b(\d{1,2})\b", linea)]
-        # Excluir los números que forman parte de gf_raw:gc_raw si son enteros
-        candidatos_pj = [n for n in nums_int if 1 <= n <= 60]
-        if len(candidatos_pj) >= 2:
-            # En tablas tipo "# Equipo PJ G E P GF:GC DG PTS", PJ suele ser el primer entero tras el nombre o antes de G/E/P
-            for n in candidatos_pj:
-                if 3 <= n <= 50 and float(n) != gf_raw and float(n) != gc_raw:
+    texto_antes_par = texto_objetivo[: m_par.start()]
+    nums_antes = [int(x) for x in re.findall(r"\b(\d{1,2})\b", texto_antes_par)]
+    for n in nums_antes:
+        if 5 <= n <= 50 and float(n) != gf_raw and float(n) != gc_raw:
+            pj = n
+            break
+
+    if not pj:
+        for linea in pool_lineas:
+            nums_int = [int(x) for x in re.findall(r"\b(\d{1,2})\b", linea)]
+            for n in nums_int:
+                if 5 <= n <= 50 and float(n) != gf_raw and float(n) != gc_raw:
                     pj = n
                     break
             if pj:
@@ -831,7 +853,11 @@ def _detectar_equipo_dominante_en_historial(texto_ocr: str) -> str:
     conteo: Counter[str] = Counter()
     for linea in texto_ocr.splitlines():
         l_limpia = linea.strip()
-        if not l_limpia or _linea_es_fecha_o_hora(l_limpia) or _linea_parece_encabezado_o_cruce(l_limpia):
+        if (
+            not l_limpia
+            or _linea_es_fecha_o_hora(l_limpia)
+            or _linea_parece_encabezado_o_cruce(l_limpia)
+        ):
             continue
         limpia_nom = re.sub(r"[^A-Za-zÁÉÍÓÚÜØÑáéíóúüøñ\s]", " ", l_limpia)
         limpia_nom = re.sub(r"\s+", " ", limpia_nom).strip()
@@ -979,13 +1005,17 @@ def extraer_resultados_captura(
         parejas = parejas_full
 
     total = len(parejas)
-    resumen = _resumen_bloque_equipo(texto_ocr, parejas) if total > 0 else {
-        "gf": None,
-        "gc": None,
-        "pct_over": None,
-        "pct_under": None,
-        "marcadores": [],
-    }
+    resumen = (
+        _resumen_bloque_equipo(texto_ocr, parejas)
+        if total > 0
+        else {
+            "gf": None,
+            "gc": None,
+            "pct_over": None,
+            "pct_under": None,
+            "marcadores": [],
+        }
+    )
 
     gfgc_info = extraer_gf_gc_de_captura(texto_gfgc, nombre_equipo=nombre_equipo)
     gf_final = gfgc_info["gf"] if gfgc_info else resumen["gf"]
