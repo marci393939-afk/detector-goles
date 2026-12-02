@@ -1705,4 +1705,813 @@ def renderizar_resultado_rapido(
     else:
         st.warning(f"### ⛔ NO APOSTAR — {resultado['motivo']}")
 
-    r1, r2,
+    r1, r2, r3, r4 = st.columns(4)
+    r1.metric("xG total", f"{resultado['xg_total']:.2f} ({xg_l:.2f}-{xg_v:.2f})")
+    r2.metric("+2.5 goles", f"{resultado['p_over_25']:.1f}%")
+    r3.metric("-2.5 goles", f"{resultado['p_under_25']:.1f}%")
+    r4.metric("Empate (X)", f"{resultado['p_empate']:.1f}%")
+
+    renderizar_bloque_top_3(top_3)
+
+    with st.expander("Detalle completo (OCR, % equipos y filtros)", expanded=False):
+        st.markdown(f"**{partido_label}**")
+        if ocr_res_1.get("total", 0) > 0:
+            st.caption(
+                f"Local ({ocr_res_1['total']}): {', '.join(ocr_res_1['marcadores'])} → "
+                f"GF {ocr_res_1.get('gf_prom', 0):.2f} / GC {ocr_res_1.get('gc_prom', 0):.2f} · "
+                f"{ocr_res_1['pct_over']:.0f}% +2.5 / {ocr_res_1['pct_under']:.0f}% -2.5"
+            )
+        if ocr_res_1.get("raw_columna"):
+            st.text_area("OCR Columna Local (raw)", value=ocr_res_1["raw_columna"], height=95)
+        if ocr_res_1.get("raw_ocr"):
+            st.text_area("OCR Completo Local (raw)", value=ocr_res_1["raw_ocr"], height=115)
+
+        if ocr_res_2.get("total", 0) > 0:
+            st.caption(
+                f"Visitante ({ocr_res_2['total']}): {', '.join(ocr_res_2['marcadores'])} → "
+                f"GF {ocr_res_2.get('gf_prom', 0):.2f} / GC {ocr_res_2.get('gc_prom', 0):.2f} · "
+                f"{ocr_res_2['pct_over']:.0f}% +2.5 / {ocr_res_2['pct_under']:.0f}% -2.5"
+            )
+        if ocr_res_2.get("raw_columna"):
+            st.text_area("OCR Columna Visitante (raw)", value=ocr_res_2["raw_columna"], height=95)
+        if ocr_res_2.get("raw_ocr"):
+            st.text_area("OCR Completo Visitante (raw)", value=ocr_res_2["raw_ocr"], height=115)
+
+        st.caption(
+            f"Local: {pct_eq['over_local']:.1f}% +2.5 / {pct_eq['under_local']:.1f}% -2.5 · "
+            f"Visitante: {pct_eq['over_vis']:.1f}% +2.5 / {pct_eq['under_vis']:.1f}% -2.5"
+        )
+        if resultado.get("desglose"):
+            st.dataframe(resultado["desglose"], width="stretch", hide_index=True)
+
+
+def procesar_lote_10_partidos(
+    filas_entrada: list[dict],
+    psm: int,
+    min_edge_pct: float,
+    min_cuota_over: float,
+    min_cuota_under: float,
+    min_prob_over_pct: float,
+    min_prob_under_pct: float,
+) -> list[dict]:
+    resultados_lote: list[dict] = []
+
+    for idx, fila in enumerate(filas_entrada, start=1):
+        archivo_1 = fila.get("archivo_1")
+        archivo_2 = fila.get("archivo_2")
+        local_manual = (fila.get("local_manual") or "").strip()
+        vis_manual = (fila.get("vis_manual") or "").strip()
+        cuota_1 = parsear_cuota(fila.get("cuota_1", ""))
+        cuota_x = parsear_cuota(fila.get("cuota_x", ""))
+        cuota_2 = parsear_cuota(fila.get("cuota_2", ""))
+        cuota_o25 = parsear_cuota(fila.get("cuota_o25", ""))
+        cuota_u25 = parsear_cuota(fila.get("cuota_u25", ""))
+
+        if (
+            archivo_1 is None
+            and archivo_2 is None
+            and not local_manual
+            and not vis_manual
+            and not any([cuota_1, cuota_x, cuota_2, cuota_o25, cuota_u25])
+        ):
+            continue
+
+        datos_ocr = {
+            "local": local_manual or f"Local {idx}",
+            "visitante": vis_manual or f"Visitante {idx}",
+            "gf_local": 1.25,
+            "gc_local": 1.15,
+            "gf_vis": 1.20,
+            "gc_vis": 1.15,
+            "pct_over_local": 50.0,
+            "pct_under_local": 50.0,
+            "pct_over_vis": 50.0,
+            "pct_under_vis": 50.0,
+            "total_marcadores": 0,
+            "marcadores": [],
+            "marcadores_local": [],
+            "marcadores_vis": [],
+            "raw_ocr": "",
+            "raw_columna": "",
+        }
+
+        if archivo_1 is not None or archivo_2 is not None:
+            t_full_1 = ""
+            t_col_1 = ""
+            t_full_2 = ""
+            t_col_2 = ""
+            if archivo_1 is not None:
+                raw_1 = archivo_1.getvalue()
+                t_full_1 = ejecutar_ocr_bytes(raw_1, psm=psm)
+                t_col_1 = ejecutar_ocr_columna_marcadores(raw_1)
+            if archivo_2 is not None:
+                raw_2 = archivo_2.getvalue()
+                t_full_2 = ejecutar_ocr_bytes(raw_2, psm=psm)
+                t_col_2 = ejecutar_ocr_columna_marcadores(raw_2)
+
+            extraido = extraer_datos_captura_lote(
+                t_full_1, t_col_1, t_full_2, t_col_2
+            )
+            datos_ocr.update(extraido)
+            datos_ocr["local"] = local_manual or (datos_ocr["local"] or f"Local {idx}")
+            datos_ocr["visitante"] = vis_manual or (datos_ocr["visitante"] or f"Visitante {idx}")
+        else:
+            datos_ocr["local"] = local_manual or f"Local {idx}"
+            datos_ocr["visitante"] = vis_manual or f"Visitante {idx}"
+
+        xg_l, xg_v = calcular_xg_moderado(
+            gf_local_10=datos_ocr["gf_local"],
+            gc_local_10=datos_ocr["gc_local"],
+            gf_vis_10=datos_ocr["gf_vis"],
+            gc_vis_10=datos_ocr["gc_vis"],
+            cuota_empate=cuota_x,
+            pct_over_local=datos_ocr["pct_over_local"],
+            pct_over_vis=datos_ocr["pct_over_vis"],
+            cuota_local=cuota_1,
+            cuota_vis=cuota_2,
+            cuota_over_25=cuota_o25,
+            cuota_under_25=cuota_u25,
+        )
+
+        evaluacion = evaluar_entrada_25(
+            xg_local=xg_l,
+            xg_visitante=xg_v,
+            cuota_over_25=cuota_o25,
+            cuota_under_25=cuota_u25,
+            cuota_empate=cuota_x,
+            min_edge=min_edge_pct / 100.0,
+            min_cuota_over=min_cuota_over,
+            min_cuota_under=min_cuota_under,
+            min_prob_over=min_prob_over_pct / 100.0,
+            min_prob_under=min_prob_under_pct / 100.0,
+        )
+
+        top_3 = top_3_resultados_exactos(
+            xg_local=xg_l,
+            xg_visitante=xg_v,
+            cuota_empate=cuota_x,
+        )
+
+        xg_total = evaluacion["xg_total"]
+        if xg_total >= UMBRAL_XG_MIN_OVER_25:
+            pronostico_goles = "+2.5 goles (mín. 3 goles)"
+        elif xg_total <= UMBRAL_XG_MAX_UNDER_25:
+            pronostico_goles = "-2.5 goles (máx. 2 goles)"
+        else:
+            pronostico_goles = "Zona neutra (2–3 goles)"
+
+        resultados_lote.append(
+            {
+                "n": idx,
+                "partido": f"{datos_ocr['local']} vs {datos_ocr['visitante']}",
+                "xg_l": xg_l,
+                "xg_v": xg_v,
+                "xg_total": xg_total,
+                "pronostico_goles": pronostico_goles,
+                "cuotas_1x2": f"{cuota_1:.2f} / {cuota_x:.2f} / {cuota_2:.2f}"
+                if (cuota_1 and cuota_x and cuota_2)
+                else f"1:{cuota_1 or '-'} · X:{cuota_x or '-'} · 2:{cuota_2 or '-'}",
+                "evaluacion": evaluacion,
+                "top_3": top_3,
+                "datos_ocr": datos_ocr,
+            }
+        )
+
+    return resultados_lote
+
+
+if "reset_nonce" not in st.session_state:
+    st.session_state["reset_nonce"] = 0
+if "pendiente_api_updates" not in st.session_state:
+    st.session_state["pendiente_api_updates"] = {}
+if "resultados_lote_10" not in st.session_state:
+    st.session_state["resultados_lote_10"] = []
+if "ocr_error_msg" not in st.session_state:
+    st.session_state["ocr_error_msg"] = ""
+
+nonce = st.session_state["reset_nonce"]
+
+CLAVES_DINAMICAS = {
+    "pais_local_txt",
+    "pais_visitante_txt",
+    "gf_local_10",
+    "gc_local_10",
+    "gf_vis_10",
+    "gc_vis_10",
+    "pct_over_local_10",
+    "pct_under_local_10",
+    "pct_over_vis_10",
+    "pct_under_vis_10",
+    "goles_h2h_prom",
+    "usar_h2h",
+    "cuota_over_25_txt",
+    "cuota_under_25_txt",
+    "cuota_empate_txt",
+}
+
+for clave, valor_ini in VALORES_POR_DEFECTO.items():
+    clave_destino = f"{clave}_{nonce}" if clave in CLAVES_DINAMICAS else clave
+    if clave_destino not in st.session_state:
+        st.session_state[clave_destino] = valor_ini
+
+
+def aplicar_updates_pendientes() -> None:
+    pendientes: dict = st.session_state.get("pendiente_api_updates", {})
+    if not pendientes:
+        return
+    for k, v in pendientes.items():
+        st.session_state[k] = v
+    st.session_state["pendiente_api_updates"] = {}
+
+
+aplicar_updates_pendientes()
+
+
+def limpiar_todo_estado() -> None:
+    st.session_state["reset_nonce"] = st.session_state.get("reset_nonce", 0) + 1
+    nuevo_nonce = st.session_state["reset_nonce"]
+    st.session_state["pendiente_api_updates"] = {}
+    st.session_state["resultados_lote_10"] = []
+    st.session_state["api_info_msg"] = ""
+    st.session_state["api_warn_msg"] = ""
+    st.session_state["ocr_error_msg"] = ""
+    st.session_state["ultimo_auto_fetch"] = ""
+    st.session_state["ultimo_ocr_pct_sync"] = ""
+    st.session_state[f"equipo_local_input_{nuevo_nonce}"] = ""
+    st.session_state[f"equipo_visitante_input_{nuevo_nonce}"] = ""
+    st.session_state[f"pais_local_txt_{nuevo_nonce}"] = ""
+    st.session_state[f"pais_visitante_txt_{nuevo_nonce}"] = ""
+    st.session_state[f"gf_local_10_{nuevo_nonce}"] = VALORES_POR_DEFECTO["gf_local_10"]
+    st.session_state[f"gc_local_10_{nuevo_nonce}"] = VALORES_POR_DEFECTO["gc_local_10"]
+    st.session_state[f"gf_vis_10_{nuevo_nonce}"] = VALORES_POR_DEFECTO["gf_vis_10"]
+    st.session_state[f"gc_vis_10_{nuevo_nonce}"] = VALORES_POR_DEFECTO["gc_vis_10"]
+    st.session_state[f"pct_over_local_10_{nuevo_nonce}"] = VALORES_POR_DEFECTO["pct_over_local_10"]
+    st.session_state[f"pct_under_local_10_{nuevo_nonce}"] = VALORES_POR_DEFECTO["pct_under_local_10"]
+    st.session_state[f"pct_over_vis_10_{nuevo_nonce}"] = VALORES_POR_DEFECTO["pct_over_vis_10"]
+    st.session_state[f"pct_under_vis_10_{nuevo_nonce}"] = VALORES_POR_DEFECTO["pct_under_vis_10"]
+    st.session_state[f"goles_h2h_prom_{nuevo_nonce}"] = VALORES_POR_DEFECTO["goles_h2h_prom"]
+    st.session_state[f"usar_h2h_{nuevo_nonce}"] = VALORES_POR_DEFECTO["usar_h2h"]
+    st.session_state[f"cuota_over_25_txt_{nuevo_nonce}"] = ""
+    st.session_state[f"cuota_under_25_txt_{nuevo_nonce}"] = ""
+    st.session_state[f"cuota_empate_txt_{nuevo_nonce}"] = ""
+    for idx_lote in range(1, NUM_PARTIDOS_LOTE + 1):
+        st.session_state[f"lote_loc_{idx_lote}_{nuevo_nonce}"] = ""
+        st.session_state[f"lote_vis_{idx_lote}_{nuevo_nonce}"] = ""
+        st.session_state[f"lote_c1_{idx_lote}_{nuevo_nonce}"] = ""
+        st.session_state[f"lote_cx_{idx_lote}_{nuevo_nonce}"] = ""
+        st.session_state[f"lote_c2_{idx_lote}_{nuevo_nonce}"] = ""
+        st.session_state[f"lote_co_{idx_lote}_{nuevo_nonce}"] = ""
+        st.session_state[f"lote_cu_{idx_lote}_{nuevo_nonce}"] = ""
+
+
+def encolar_estadisticas_desde_api(
+    loc: str, vis: str, key: str, p_loc: str, p_vis: str, cur_nonce: int
+) -> None:
+    st.session_state["api_info_msg"] = ""
+    st.session_state["api_warn_msg"] = ""
+    updates: dict = {}
+
+    if not key:
+        st.session_state["api_warn_msg"] = "Falta la clave de GOAL API (en Secrets o Ajustes)."
+        return
+    if not loc.strip() or not vis.strip():
+        st.session_state["api_warn_msg"] = "Indica Local y Visitante."
+        return
+
+    try:
+        team_l = buscar_equipo_api(loc, key, pais_filtro=p_loc or None) or buscar_equipo_api(
+            loc, key, pais_filtro=None
+        )
+        team_v = buscar_equipo_api(vis, key, pais_filtro=p_vis or None) or buscar_equipo_api(
+            vis, key, pais_filtro=None
+        )
+
+        if not team_l or not team_v:
+            st.session_state["api_warn_msg"] = (
+                f"No encontrado en GOAL API: '{loc if not team_l else vis}'."
+            )
+            return
+
+        if team_l.get("country"):
+            updates[f"pais_local_txt_{cur_nonce}"] = formatear_pais_detectado(
+                team_l.get("country")
+            )
+        if team_v.get("country"):
+            updates[f"pais_visitante_txt_{cur_nonce}"] = formatear_pais_detectado(
+                team_v.get("country")
+            )
+
+        stats_l = obtener_promedios_10_api(team_l["id"], key)
+        stats_v = obtener_promedios_10_api(team_v["id"], key)
+
+        if not stats_l or not stats_v:
+            st.session_state["api_warn_msg"] = (
+                "Sin resultados recientes en GOAL API para uno de los equipos."
+            )
+            return
+
+        updates[f"gf_local_10_{cur_nonce}"] = float(stats_l["gf_prom"])
+        updates[f"gc_local_10_{cur_nonce}"] = float(stats_l["gc_prom"])
+        updates[f"gf_vis_10_{cur_nonce}"] = float(stats_v["gf_prom"])
+        updates[f"gc_vis_10_{cur_nonce}"] = float(stats_v["gc_prom"])
+        updates[f"pct_over_local_10_{cur_nonce}"] = float(stats_l["pct_over_25"])
+        updates[f"pct_under_local_10_{cur_nonce}"] = float(stats_l["pct_under_25"])
+        updates[f"pct_over_vis_10_{cur_nonce}"] = float(stats_v["pct_over_25"])
+        updates[f"pct_under_vis_10_{cur_nonce}"] = float(stats_v["pct_under_25"])
+
+        h2h = obtener_h2h_api(team_l["id"], team_v["id"], key)
+        if h2h and h2h["partidos"] >= 2:
+            updates[f"goles_h2h_prom_{cur_nonce}"] = float(h2h["goles_prom"])
+            updates[f"usar_h2h_{cur_nonce}"] = True
+        else:
+            updates[f"usar_h2h_{cur_nonce}"] = False
+
+        st.session_state["pendiente_api_updates"] = updates
+        st.session_state["api_info_msg"] = (
+            f"{team_l['name']} (GF {stats_l['gf_prom']:.2f} / GC {stats_l['gc_prom']:.2f} · "
+            f"+2.5 {stats_l['pct_over_25']:.0f}%) vs "
+            f"{team_v['name']} (GF {stats_v['gf_prom']:.2f} / GC {stats_v['gc_prom']:.2f} · "
+            f"+2.5 {stats_v['pct_over_25']:.0f}%)"
+        )
+    except Exception as exc:
+        st.session_state["api_warn_msg"] = f"Error GOAL API: {exc}"
+
+
+top_h1, top_h2 = st.columns([4, 1])
+with top_h1:
+    st.title("⚽ Detector +2.5 / -2.5 (OCR Capturas Local / Visitante)")
+with top_h2:
+    st.button("🧹 Limpiar", on_click=limpiar_todo_estado, use_container_width=True)
+
+tess_ok, tess_info = comprobar_tesseract_instalado()
+if not tess_ok:
+    registrar_aviso_ocr(tess_info)
+
+if st.session_state.get("ocr_error_msg"):
+    st.warning(
+        f"⚠️ **Aviso OCR:** {st.session_state['ocr_error_msg']} "
+        "Puedes seguir usando la app escribiendo Local/Visitante y cuotas a mano."
+    )
+
+with st.expander("Ajustes API, OCR y filtros", expanded=False):
+    api_key_input = st.text_input(
+        "GOAL API / API Key",
+        type="password",
+        placeholder="Opcional si ya está en Secrets",
+        key=f"api_key_input_{nonce}",
+    )
+    auto_fetch = st.checkbox(
+        "Auto-cargar API al detectar/cambiar equipos (modo 1 partido)",
+        value=False,
+        key=f"auto_fetch_{nonce}",
+    )
+    psm = st.selectbox("PSM OCR", options=[6, 4, 11, 3], index=0, key=f"psm_{nonce}")
+    f1, f2, f3 = st.columns(3)
+    with f1:
+        min_edge_pct = st.number_input(
+            "Ventaja mín. (%)", min_value=1.0, max_value=25.0, value=4.0, step=0.5
+        )
+        min_prob_over_pct = st.number_input(
+            "Prob. mín. +2.5 (%)", min_value=45.0, max_value=75.0, value=51.0, step=1.0
+        )
+    with f2:
+        min_prob_under_pct = st.number_input(
+            "Prob. mín. -2.5 (%)", min_value=45.0, max_value=75.0, value=51.0, step=1.0
+        )
+        min_cuota_over = st.number_input(
+            "Cuota mín. +2.5", min_value=1.20, max_value=2.50, value=1.45, step=0.05
+        )
+    with f3:
+        min_cuota_under = st.number_input(
+            "Cuota mín. -2.5", min_value=1.20, max_value=3.00, value=1.45, step=0.05
+        )
+        if st.button("Reescanear OCR"):
+            st.session_state["ocr_error_msg"] = ""
+            st.cache_data.clear()
+
+tab_lote, tab_simple = st.tabs(
+    ["📦 Lote de 10 partidos (2 capturas)", "🎯 Partido único (2 capturas)"]
+)
+
+with tab_lote:
+    st.markdown(
+        f"Sube la captura recortada del **Local** y la del **Visitante** en cada partido "
+        f"(hasta **{NUM_PARTIDOS_LOTE} partidos**), rellena las cuotas **1X2** de Winamax "
+        "(y opcionalmente `+2.5` / `-2.5`) y pulsa **Calcular todos los partidos**."
+    )
+
+    with st.form(key=f"form_lote_10_{nonce}", clear_on_submit=False):
+        entradas_lote: list[dict] = []
+        for i in range(1, NUM_PARTIDOS_LOTE + 1):
+            with st.container(border=True):
+                c_img1, c_img2, c_loc, c_vis = st.columns([1.8, 1.8, 1.5, 1.5])
+                with c_img1:
+                    arch1_i = st.file_uploader(
+                        f"P{i} Captura Local (10 partidos)",
+                        type=["png", "jpg", "jpeg", "webp"],
+                        key=f"lote_img1_{i}_{nonce}",
+                    )
+                with c_img2:
+                    arch2_i = st.file_uploader(
+                        f"P{i} Captura Visitante (10 partidos)",
+                        type=["png", "jpg", "jpeg", "webp"],
+                        key=f"lote_img2_{i}_{nonce}",
+                    )
+                with c_loc:
+                    loc_i = st.text_input(
+                        f"Local (P{i})",
+                        placeholder="Opcional",
+                        key=f"lote_loc_{i}_{nonce}",
+                    )
+                with c_vis:
+                    vis_i = st.text_input(
+                        f"Visitante (P{i})",
+                        placeholder="Opcional",
+                        key=f"lote_vis_{i}_{nonce}",
+                    )
+
+                if arch1_i is not None or arch2_i is not None:
+                    v_col1, v_col2, _ = st.columns([1.8, 1.8, 3.0])
+                    with v_col1:
+                        if arch1_i is not None:
+                            st.image(arch1_i, caption=f"P{i} · Local", width=220)
+                    with v_col2:
+                        if arch2_i is not None:
+                            st.image(arch2_i, caption=f"P{i} · Visitante", width=220)
+
+                c_1, c_x, c_2, c_o, c_u = st.columns(5)
+                with c_1:
+                    c1_txt = st.text_input(
+                        f"1 (P{i})", placeholder="1.90", key=f"lote_c1_{i}_{nonce}"
+                    )
+                with c_x:
+                    cx_txt = st.text_input(
+                        f"X (P{i})", placeholder="3.30", key=f"lote_cx_{i}_{nonce}"
+                    )
+                with c_2:
+                    c2_txt = st.text_input(
+                        f"2 (P{i})", placeholder="3.80", key=f"lote_c2_{i}_{nonce}"
+                    )
+                with c_o:
+                    co_txt = st.text_input(
+                        f"+2.5 (P{i})", placeholder="1.80", key=f"lote_co_{i}_{nonce}"
+                    )
+                with c_u:
+                    cu_txt = st.text_input(
+                        f"-2.5 (P{i})", placeholder="2.00", key=f"lote_cu_{i}_{nonce}"
+                    )
+
+                entradas_lote.append(
+                    {
+                        "archivo_1": arch1_i,
+                        "archivo_2": arch2_i,
+                        "local_manual": loc_i,
+                        "vis_manual": vis_i,
+                        "cuota_1": c1_txt,
+                        "cuota_x": cx_txt,
+                        "cuota_2": c2_txt,
+                        "cuota_o25": co_txt,
+                        "cuota_u25": cu_txt,
+                    }
+                )
+
+        btn_calcular_lote = st.form_submit_button(
+            "🚀 Calcular todos los partidos", type="primary", use_container_width=True
+        )
+
+    if btn_calcular_lote:
+        with st.spinner("Leyendo capturas con OCR, calculando xG, +2.5/-2.5 y Top 3..."):
+            st.session_state["resultados_lote_10"] = procesar_lote_10_partidos(
+                filas_entrada=entradas_lote,
+                psm=psm,
+                min_edge_pct=min_edge_pct,
+                min_cuota_over=min_cuota_over,
+                min_cuota_under=min_cuota_under,
+                min_prob_over_pct=min_prob_over_pct,
+                min_prob_under_pct=min_prob_under_pct,
+            )
+
+    res_lote = st.session_state.get("resultados_lote_10", [])
+    if res_lote:
+        st.divider()
+        st.subheader(f"📊 Resumen de los {len(res_lote)} partidos calculados")
+
+        tabla_resumen = []
+        for item in res_lote:
+            ev = item["evaluacion"]
+            t3_txt = " · ".join(f"{m['marcador']} ({m['prob']:.1f}%)" for m in item["top_3"])
+            tabla_resumen.append(
+                {
+                    "#": item["n"],
+                    "Partido": item["partido"],
+                    "Cuotas 1X2": item["cuotas_1x2"],
+                    "xG total": f"{item['xg_total']:.2f}",
+                    "Pronóstico": item["pronostico_goles"],
+                    "Decisión": f"✅ {ev['mercado']} @ {ev['cuota']:.2f}"
+                    if ev["decision"] == "APOSTAR"
+                    else "⛔ NO APOSTAR",
+                    "Top 3 Exactos": t3_txt,
+                }
+            )
+        st.dataframe(tabla_resumen, width="stretch", hide_index=True)
+
+        for item in res_lote:
+            ev = item["evaluacion"]
+            if ev["decision"] == "APOSTAR":
+                etiqueta_dec = f"✅ APOSTAR {ev['mercado']} @ {ev['cuota']:.2f}"
+            else:
+                etiqueta_dec = "⛔ NO APOSTAR"
+            cabecera = (
+                f"Partido {item['n']}: {item['partido']} — "
+                f"{etiqueta_dec} (xG {item['xg_total']:.2f})"
+            )
+            with st.expander(cabecera, expanded=False):
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("xG total", f"{item['xg_total']:.2f} ({item['xg_l']:.2f}-{item['xg_v']:.2f})")
+                m2.metric("+2.5 goles", f"{ev['p_over_25']:.1f}%")
+                m3.metric("-2.5 goles", f"{ev['p_under_25']:.1f}%")
+                m4.metric("Empate (X)", f"{ev['p_empate']:.1f}%")
+
+                st.caption(
+                    f"Lectura de goles: **{item['pronostico_goles']}** · Cuotas 1X2: `{item['cuotas_1x2']}`"
+                )
+                renderizar_bloque_top_3(item["top_3"])
+
+                d_ocr = item["datos_ocr"]
+                marc_l_txt = ", ".join(d_ocr.get("marcadores_local") or []) or "ninguno"
+                marc_v_txt = ", ".join(d_ocr.get("marcadores_vis") or []) or "ninguno"
+                st.caption(
+                    f"Local ({len(d_ocr.get('marcadores_local') or [])}): {marc_l_txt} → "
+                    f"GF/GC {d_ocr['gf_local']:.2f}/{d_ocr['gc_local']:.2f} ({d_ocr['pct_over_local']:.0f}% +2.5) · "
+                    f"Visitante ({len(d_ocr.get('marcadores_vis') or [])}): {marc_v_txt} → "
+                    f"GF/GC {d_ocr['gf_vis']:.2f}/{d_ocr['gc_vis']:.2f} ({d_ocr['pct_over_vis']:.0f}% +2.5)"
+                )
+                if d_ocr.get("raw_columna"):
+                    st.text_area(
+                        f"OCR Columnas P{item['n']} (raw)",
+                        value=d_ocr["raw_columna"],
+                        height=85,
+                        key=f"raw_col_p{item['n']}_{nonce}",
+                    )
+                if d_ocr.get("raw_ocr"):
+                    st.text_area(
+                        f"OCR Completo P{item['n']} (raw)",
+                        value=d_ocr["raw_ocr"],
+                        height=115,
+                        key=f"raw_full_p{item['n']}_{nonce}",
+                    )
+                if ev.get("desglose"):
+                    st.dataframe(ev["desglose"], width="stretch", hide_index=True)
+
+with tab_simple:
+    cap_col1, cap_col2 = st.columns(2)
+    with cap_col1:
+        archivo_local = st.file_uploader(
+            "Captura Local (últimos 10 partidos)",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"uploader_local_{nonce}",
+        )
+    with cap_col2:
+        archivo_visitante = st.file_uploader(
+            "Captura Visitante (últimos 10 partidos)",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"uploader_visitante_{nonce}",
+        )
+
+    prev_1, prev_2 = st.columns(2)
+    with prev_1:
+        if archivo_local is not None:
+            st.image(archivo_local, caption="Captura Local", width=260)
+    with prev_2:
+        if archivo_visitante is not None:
+            st.image(archivo_visitante, caption="Captura Visitante", width=260)
+
+    texto_ocr_1 = ""
+    texto_ocr_2 = ""
+    texto_col_1 = ""
+    texto_col_2 = ""
+    ocr_res_1: dict = {
+        "marcadores": [],
+        "total": 0,
+        "pct_over": None,
+        "pct_under": None,
+        "gf_prom": None,
+        "gc_prom": None,
+        "raw_ocr": "",
+        "raw_columna": "",
+    }
+    ocr_res_2: dict = {
+        "marcadores": [],
+        "total": 0,
+        "pct_over": None,
+        "pct_under": None,
+        "gf_prom": None,
+        "gc_prom": None,
+        "raw_ocr": "",
+        "raw_columna": "",
+    }
+    local_sugerido = ""
+    visitante_sugerido = ""
+    archivo_principal = archivo_local or archivo_visitante
+
+    if archivo_local is not None or archivo_visitante is not None:
+        if archivo_local is not None:
+            raw_l = archivo_local.getvalue()
+            texto_ocr_1 = ejecutar_ocr_bytes(raw_l, psm=psm)
+            texto_col_1 = ejecutar_ocr_columna_marcadores(raw_l)
+            ocr_res_1 = extraer_resultados_captura(texto_ocr_1, texto_col_1)
+        if archivo_visitante is not None:
+            raw_v = archivo_visitante.getvalue()
+            texto_ocr_2 = ejecutar_ocr_bytes(raw_v, psm=psm)
+            texto_col_2 = ejecutar_ocr_columna_marcadores(raw_v)
+            ocr_res_2 = extraer_resultados_captura(texto_ocr_2, texto_col_2)
+
+        firma_ocr = f"{nonce}_{texto_ocr_1}_{texto_ocr_2}_{texto_col_1}_{texto_col_2}"
+        if st.session_state.get("ultimo_ocr_pct_sync") != firma_ocr:
+            if ocr_res_1.get("total", 0) >= 3:
+                if ocr_res_1.get("pct_over") is not None:
+                    st.session_state[f"pct_over_local_10_{nonce}"] = float(ocr_res_1["pct_over"])
+                    st.session_state[f"pct_under_local_10_{nonce}"] = float(ocr_res_1["pct_under"])
+                if ocr_res_1.get("gf_prom") is not None:
+                    st.session_state[f"gf_local_10_{nonce}"] = float(ocr_res_1["gf_prom"])
+                if ocr_res_1.get("gc_prom") is not None:
+                    st.session_state[f"gc_local_10_{nonce}"] = float(ocr_res_1["gc_prom"])
+            if ocr_res_2.get("total", 0) >= 3:
+                if ocr_res_2.get("pct_over") is not None:
+                    st.session_state[f"pct_over_vis_10_{nonce}"] = float(ocr_res_2["pct_over"])
+                    st.session_state[f"pct_under_vis_10_{nonce}"] = float(ocr_res_2["pct_under"])
+                if ocr_res_2.get("gf_prom") is not None:
+                    st.session_state[f"gf_vis_10_{nonce}"] = float(ocr_res_2["gf_prom"])
+                if ocr_res_2.get("gc_prom") is not None:
+                    st.session_state[f"gc_vis_10_{nonce}"] = float(ocr_res_2["gc_prom"])
+            st.session_state["ultimo_ocr_pct_sync"] = firma_ocr
+
+        texto_ocr_combinado = "\n".join(t for t in (texto_ocr_1, texto_ocr_2) if t.strip())
+        local_sugerido, visitante_sugerido = sugerir_equipos_candidatos(texto_ocr_combinado)
+
+    api_key_activa = obtener_api_key(api_key_input)
+
+    eq_c1, eq_c2, eq_c3, eq_c4 = st.columns([2.2, 1.3, 2.2, 1.3])
+    with eq_c1:
+        equipo_local = st.text_input("Local", value=local_sugerido, key=f"equipo_local_input_{nonce}")
+    with eq_c2:
+        pais_local = st.text_input("País L", placeholder="Auto", key=f"pais_local_txt_{nonce}")
+    with eq_c3:
+        equipo_visitante = st.text_input(
+            "Visitante", value=visitante_sugerido, key=f"equipo_visitante_input_{nonce}"
+        )
+    with eq_c4:
+        pais_visitante = st.text_input("País V", placeholder="Auto", key=f"pais_visitante_txt_{nonce}")
+
+    def _on_click_api() -> None:
+        cur_n = st.session_state.get("reset_nonce", 0)
+        loc_val = st.session_state.get(f"equipo_local_input_{cur_n}", "")
+        vis_val = st.session_state.get(f"equipo_visitante_input_{cur_n}", "")
+        pl_val = st.session_state.get(f"pais_local_txt_{cur_n}", "")
+        pv_val = st.session_state.get(f"pais_visitante_txt_{cur_n}", "")
+        manual_k = st.session_state.get(f"api_key_input_{cur_n}", "")
+        key_act = obtener_api_key(manual_k)
+        encolar_estadisticas_desde_api(loc_val, vis_val, key_act, pl_val, pv_val, cur_n)
+        aplicar_updates_pendientes()
+
+    q_c1, q_c2, q_c3, q_c4 = st.columns([1.3, 1.3, 1.3, 1.2])
+    with q_c1:
+        cuota_over_txt = st.text_input("+2.5", placeholder="1.75", key=f"cuota_over_25_txt_{nonce}")
+    with q_c2:
+        cuota_under_txt = st.text_input("-2.5", placeholder="2.05", key=f"cuota_under_25_txt_{nonce}")
+    with q_c3:
+        cuota_empate_txt = st.text_input(
+            "Empate X", placeholder="3.20", key=f"cuota_empate_txt_{nonce}"
+        )
+    with q_c4:
+        st.write("")
+        st.write("")
+        st.button("🔄 API", use_container_width=True, on_click=_on_click_api)
+
+    if (
+        archivo_principal is not None
+        and auto_fetch
+        and api_key_activa
+        and equipo_local.strip()
+        and equipo_visitante.strip()
+    ):
+        id_1 = getattr(archivo_local, "file_id", "") if archivo_local else ""
+        id_2 = getattr(archivo_visitante, "file_id", "") if archivo_visitante else ""
+        par_id = f"{id_1}_{id_2}_{equipo_local.strip()}_{equipo_visitante.strip()}"
+        if st.session_state.get("ultimo_auto_fetch") != par_id:
+            encolar_estadisticas_desde_api(
+                equipo_local, equipo_visitante, api_key_activa, pais_local, pais_visitante, nonce
+            )
+            st.session_state["ultimo_auto_fetch"] = par_id
+            if st.session_state.get("pendiente_api_updates"):
+                aplicar_updates_pendientes()
+                st.rerun()
+
+    if st.session_state["api_info_msg"]:
+        st.caption(f"✅ {st.session_state['api_info_msg']}")
+    if st.session_state["api_warn_msg"]:
+        st.warning(st.session_state["api_warn_msg"])
+
+    with st.expander("Promedios GF/GC, % +2.5/-2.5 y H2H", expanded=False):
+        m1, m2 = st.columns(2)
+        with m1:
+            gf_local_10 = st.number_input(
+                "GF Local", min_value=0.0, max_value=6.0, step=0.05, key=f"gf_local_10_{nonce}"
+            )
+            gc_local_10 = st.number_input(
+                "GC Local", min_value=0.0, max_value=6.0, step=0.05, key=f"gc_local_10_{nonce}"
+            )
+            pct_over_local_10 = st.number_input(
+                "% +2.5 Local", min_value=0.0, max_value=100.0, step=1.0, key=f"pct_over_local_10_{nonce}"
+            )
+            pct_under_local_10 = st.number_input(
+                "% -2.5 Local", min_value=0.0, max_value=100.0, step=1.0, key=f"pct_under_local_10_{nonce}"
+            )
+        with m2:
+            gf_vis_10 = st.number_input(
+                "GF Visitante", min_value=0.0, max_value=6.0, step=0.05, key=f"gf_vis_10_{nonce}"
+            )
+            gc_vis_10 = st.number_input(
+                "GC Visitante", min_value=0.0, max_value=6.0, step=0.05, key=f"gc_vis_10_{nonce}"
+            )
+            pct_over_vis_10 = st.number_input(
+                "% +2.5 Visitante", min_value=0.0, max_value=100.0, step=1.0, key=f"pct_over_vis_10_{nonce}"
+            )
+            pct_under_vis_10 = st.number_input(
+                "% -2.5 Visitante", min_value=0.0, max_value=100.0, step=1.0, key=f"pct_under_vis_10_{nonce}"
+            )
+
+        usar_h2h = st.checkbox("Incluir H2H", key=f"usar_h2h_{nonce}")
+        goles_h2h_prom = (
+            st.number_input(
+                "Goles prom. H2H", min_value=0.0, max_value=8.0, step=0.10, key=f"goles_h2h_prom_{nonce}"
+            )
+            if usar_h2h
+            else None
+        )
+
+    cuota_over_25 = parsear_cuota(cuota_over_txt)
+    cuota_under_25 = parsear_cuota(cuota_under_txt)
+    cuota_empate = parsear_cuota(cuota_empate_txt)
+
+    xg_l, xg_v = calcular_xg_moderado(
+        gf_local_10=gf_local_10,
+        gc_local_10=gc_local_10,
+        gf_vis_10=gf_vis_10,
+        gc_vis_10=gc_vis_10,
+        goles_h2h_prom=goles_h2h_prom,
+        pais_local=pais_local,
+        pais_visitante=pais_visitante,
+        cuota_empate=cuota_empate,
+        pct_over_local=pct_over_local_10,
+        pct_over_vis=pct_over_vis_10,
+        cuota_over_25=cuota_over_25,
+        cuota_under_25=cuota_under_25,
+    )
+
+    resultado_actual = evaluar_entrada_25(
+        xg_local=xg_l,
+        xg_visitante=xg_v,
+        cuota_over_25=cuota_over_25,
+        cuota_under_25=cuota_under_25,
+        cuota_empate=cuota_empate,
+        min_edge=min_edge_pct / 100.0,
+        min_cuota_over=min_cuota_over,
+        min_cuota_under=min_cuota_under,
+        min_prob_over=min_prob_over_pct / 100.0,
+        min_prob_under=min_prob_under_pct / 100.0,
+    )
+
+    top_3 = top_3_resultados_exactos(
+        xg_local=xg_l,
+        xg_visitante=xg_v,
+        cuota_empate=cuota_empate,
+    )
+
+    pct_eq = {
+        "over_local": pct_over_local_10,
+        "under_local": pct_under_local_10,
+        "over_vis": pct_over_vis_10,
+        "under_vis": pct_under_vis_10,
+    }
+
+    label_loc = (
+        f"{equipo_local or 'Local'}{f' ({pais_local.strip()})' if pais_local.strip() else ''}"
+    )
+    label_vis = (
+        f"{equipo_visitante or 'Visitante'}"
+        f"{f' ({pais_visitante.strip()})' if pais_visitante.strip() else ''}"
+    )
+    partido_label = f"{label_loc} vs {label_vis}"
+
+    st.divider()
+    renderizar_resultado_rapido(
+        resultado_actual,
+        partido_label,
+        xg_l,
+        xg_v,
+        top_3,
+        pct_eq,
+        ocr_res_1,
+        ocr_res_2,
+    )
