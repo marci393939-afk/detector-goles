@@ -1,11 +1,8 @@
 import math
 import re
 import unicodedata
-from collections import Counter
-from io import BytesIO
 
-from PIL import Image, ImageEnhance, ImageOps
-import pytesseract
+import pandas as pd
 import requests
 import streamlit as st
 
@@ -142,56 +139,6 @@ ALIAS_EQUIPOS = {
     "csd coban imperial": "Coban Imperial",
 }
 
-PALABRAS_RUIDO = {
-    "TIEMPO",
-    "STREAM",
-    "ANUNCIO",
-    "CUOTAS",
-    "H2H",
-    "CLASIFICACION",
-    "ALINEACIONES",
-    "ESTAD",
-    "ESTADIS",
-    "DIRECTO",
-    "PREPARTIDO",
-    "PROXIMO GOL",
-    "MAS DE/MENOS DE",
-    "AMBOS",
-    "FLASHSCORE",
-    "PARTIDO",
-    "PARTIDOS",
-    "PARTICOS",
-    "PANTIOOS",
-    "RESUMEN",
-    "ESTADISTICAS",
-    "BET>",
-    "BET365",
-    "SPORTIUM",
-    "1XBET",
-    "WINAMAX",
-    "APUESTA EN",
-    "DISPONIBLES",
-    "JORNADA",
-    "NUEVA VENTANA",
-    "PREMIER LEAGUE",
-    "HANDICAP ASIATICO",
-    "HACER UNA APUESTA",
-    "CASA DE APUESTAS",
-    "DOBLE OPORTUNID",
-    "RESULTADO EXACTO",
-    "MAS SELECCIONES",
-    "MÁS SELECCIONES",
-    "ULTIMOS PARTIDOS",
-    "MOSTRAR MAS PARTIDOS",
-    "TRAS PRORR",
-    "LOCAR",
-    "VISITANTE",
-    "GLTIMOS",
-    "PARTIOOS",
-    "COPAN",
-    "CASA",
-}
-
 VALORES_POR_DEFECTO = {
     "pais_local_txt": "",
     "pais_visitante_txt": "",
@@ -208,39 +155,72 @@ VALORES_POR_DEFECTO = {
     "cuota_over_25_txt": "",
     "cuota_under_25_txt": "",
     "cuota_empate_txt": "",
+    "marcadores_local_txt": "",
+    "marcadores_vis_txt": "",
     "api_info_msg": "",
     "api_warn_msg": "",
 }
 
 
-def registrar_aviso_ocr(mensaje: str) -> None:
-    if not mensaje:
-        return
-    actual = str(st.session_state.get("ocr_error_msg", "") or "")
-    if mensaje not in actual:
-        st.session_state["ocr_error_msg"] = f"{actual} | {mensaje}".strip(" |") if actual else mensaje
-
-
-@st.cache_data(show_spinner=False)
-def comprobar_tesseract_instalado() -> tuple[bool, str]:
-    try:
-        version = pytesseract.get_tesseract_version()
-        return True, str(version)
-    except pytesseract.TesseractNotFoundError:
-        return False, "No se encontró el ejecutable de Tesseract OCR en el sistema."
-    except Exception as exc:
-        return False, f"No se pudo verificar Tesseract OCR: {exc}"
-
-
-def parsear_cuota(texto: str) -> float | None:
-    if not texto or not texto.strip():
+def parsear_cuota(valor_raw) -> float | None:
+    if valor_raw is None:
         return None
-    limpio = texto.strip().replace(",", ".")
+    if isinstance(valor_raw, (int, float)):
+        if math.isnan(valor_raw):
+            return None
+        return float(valor_raw) if float(valor_raw) > 1.01 else None
+    texto = str(valor_raw).strip()
+    if not texto:
+        return None
+    limpio = texto.replace(",", ".")
     try:
         valor = float(limpio)
         return valor if valor > 1.01 else None
     except ValueError:
         return None
+
+
+def parsear_numero(valor_raw, por_defecto: float) -> float:
+    if valor_raw is None:
+        return por_defecto
+    if isinstance(valor_raw, (int, float)):
+        return por_defecto if math.isnan(valor_raw) else float(valor_raw)
+    texto = str(valor_raw).strip()
+    if not texto:
+        return por_defecto
+    try:
+        return float(texto.replace(",", "."))
+    except ValueError:
+        return por_defecto
+
+
+def parsear_lista_marcadores(texto: str, limite: int = 10) -> dict | None:
+    """Parsea marcadores tipo '2-0, 1-1, 3-1' desde el punto de vista del equipo."""
+    if not texto or not texto.strip():
+        return None
+    parejas: list[tuple[int, int]] = []
+    for m in re.finditer(r"(?<![.,\d])(\d)\s*[-–:]\s*(\d)(?![.,\d])", texto):
+        g1, g2 = int(m.group(1)), int(m.group(2))
+        if 0 <= g1 <= 9 and 0 <= g2 <= 9:
+            parejas.append((g1, g2))
+        if len(parejas) >= limite:
+            break
+    if not parejas:
+        return None
+    total = len(parejas)
+    gf = round(sum(a for a, _ in parejas) / total, 2)
+    gc = round(sum(b for _, b in parejas) / total, 2)
+    over_count = sum(1 for a, b in parejas if (a + b) > 2)
+    pct_over = round((over_count / total) * 100.0, 1)
+    pct_under = round(100.0 - pct_over, 1)
+    return {
+        "total": total,
+        "gf": gf,
+        "gc": gc,
+        "pct_over": pct_over,
+        "pct_under": pct_under,
+        "marcadores": [f"{a}-{b}" for a, b in parejas],
+    }
 
 
 def normalizar_texto(texto: str) -> str:
@@ -545,677 +525,6 @@ def obtener_h2h_api(team_local_id: int, team_vis_id: int, api_key: str) -> dict 
     }
 
 
-def preparar_imagen_ocr(imagen: Image.Image, escala_minima: int = 2200) -> Image.Image:
-    img = imagen.convert("RGB")
-    w, h = img.size
-    if max(w, h) < escala_minima:
-        escala = escala_minima / max(w, h)
-        img = img.resize(
-            (max(1, int(w * escala)), max(1, int(h * escala))),
-            Image.Resampling.LANCZOS,
-        )
-
-    gris = ImageOps.grayscale(img)
-    gris = ImageEnhance.Contrast(gris).enhance(1.75)
-    gris = ImageEnhance.Sharpness(gris).enhance(1.65)
-    return gris
-
-
-def recortar_franja_marcadores(imagen: Image.Image) -> Image.Image:
-    img = imagen.convert("RGB")
-    w, h = img.size
-    left = int(w * 0.45)
-    top = int(h * 0.02)
-    recorte = img.crop((left, top, w, h))
-    rw, rh = recorte.size
-    if max(rw, rh) < 2200:
-        escala = 2200 / max(rw, rh)
-        recorte = recorte.resize(
-            (max(1, int(rw * escala)), max(1, int(rh * escala))),
-            Image.Resampling.LANCZOS,
-        )
-    gris = ImageOps.grayscale(recorte)
-    gris = ImageEnhance.Contrast(gris).enhance(1.85)
-    gris = ImageEnhance.Sharpness(gris).enhance(1.7)
-    return gris
-
-
-def _correr_tesseract(imagen_proc: Image.Image, psm: int, solo_digitos: bool = False) -> str:
-    whitelist_arg = (
-        " -c tessedit_char_whitelist=0123456789-–:\n " if solo_digitos else ""
-    )
-    config = f"--oem 3 --psm {psm}{whitelist_arg}"
-    if solo_digitos:
-        return pytesseract.image_to_string(imagen_proc, lang="eng", config=config)
-    try:
-        return pytesseract.image_to_string(imagen_proc, lang="spa+eng", config=config)
-    except pytesseract.TesseractError:
-        return pytesseract.image_to_string(imagen_proc, lang="eng", config=config)
-
-
-@st.cache_data(show_spinner=False)
-def _ocr_bytes_cached(img_bytes: bytes, psm: int = 6) -> tuple[str, str]:
-    try:
-        imagen = Image.open(BytesIO(img_bytes))
-        procesada = preparar_imagen_ocr(imagen, escala_minima=2200)
-        texto = _correr_tesseract(procesada, psm=psm, solo_digitos=False)
-        if len(_extraer_parejas_de_texto(texto, limite=20)) < 4:
-            for psm_alt in (4, 11):
-                if psm_alt == psm:
-                    continue
-                texto_alt = _correr_tesseract(procesada, psm=psm_alt, solo_digitos=False)
-                if len(_extraer_parejas_de_texto(texto_alt, limite=20)) > len(
-                    _extraer_parejas_de_texto(texto, limite=20)
-                ):
-                    texto = texto_alt
-        return texto, ""
-    except pytesseract.TesseractNotFoundError:
-        return "", "Tesseract OCR no está instalado o no figura en el PATH del sistema."
-    except Exception as exc:
-        return "", f"Error al ejecutar OCR en la imagen: {exc}"
-
-
-def ejecutar_ocr_bytes(img_bytes: bytes, psm: int = 6) -> str:
-    texto, err = _ocr_bytes_cached(img_bytes, psm=psm)
-    if err:
-        registrar_aviso_ocr(err)
-    return texto
-
-
-@st.cache_data(show_spinner=False)
-def _ocr_franja_cached(img_bytes: bytes) -> tuple[str, str]:
-    try:
-        imagen = Image.open(BytesIO(img_bytes))
-        franja = recortar_franja_marcadores(imagen)
-        texto_6 = _correr_tesseract(franja, psm=6, solo_digitos=True)
-        texto_4 = _correr_tesseract(franja, psm=4, solo_digitos=True)
-        p6 = len(_extraer_parejas_de_texto(texto_6, limite=20))
-        p4 = len(_extraer_parejas_de_texto(texto_4, limite=20))
-        mejor = texto_4 if p4 > p6 else texto_6
-        return mejor, ""
-    except pytesseract.TesseractNotFoundError:
-        return "", "Tesseract OCR no está instalado o no figura en el PATH del sistema."
-    except Exception as exc:
-        return "", f"Error al leer la franja de marcadores con OCR: {exc}"
-
-
-def ejecutar_ocr_franja_marcadores(img_bytes: bytes) -> str:
-    texto, err = _ocr_franja_cached(img_bytes)
-    if err:
-        registrar_aviso_ocr(err)
-    return texto
-
-
-def _linea_es_fecha_o_hora(linea: str) -> bool:
-    if re.search(r"\b\d{4}\b", linea):
-        return True
-    if re.search(r"\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{1,4})?\b", linea):
-        return True
-    if re.search(r"\b(?:0?\d|1\d|2[0-3]):(?:00|15|30|45)\b", linea):
-        return True
-    return False
-
-
-def _linea_parece_encabezado_o_cruce(linea: str) -> bool:
-    bajo = normalizar_texto(linea)
-    if re.search(r"\bvs\.?\b", bajo) or "@" in linea:
-        return True
-    if any(
-        palabra in bajo.upper()
-        for palabra in {"ULTIMOS PARTIDOS", "PARTICOS", "PARTIDOS", "ROAD", "HOME", "AWAY"}
-    ):
-        return True
-    return False
-
-
-def _extraer_parejas_de_texto(texto: str, limite: int = 10) -> list[tuple[int, int]]:
-    if not texto or not texto.strip():
-        return []
-
-    marcadores_directos: list[tuple[int, int]] = []
-    digitos_fila: list[int] = []
-
-    for linea in texto.splitlines():
-        l_limpia = linea.strip()
-        if not l_limpia or _linea_es_fecha_o_hora(l_limpia):
-            continue
-
-        if re.search(r"[$¢€£¥©®™°|{}~<>\\#_*=]", l_limpia):
-            continue
-
-        parejas = list(
-            re.finditer(r"(?<![.,\d])(\d)\s*[-–:]\s*(\d)(?![.,\d])", l_limpia)
-        )
-        if parejas:
-            for m in parejas:
-                g1, g2 = int(m.group(1)), int(m.group(2))
-                if 0 <= g1 <= 7 and 0 <= g2 <= 7:
-                    marcadores_directos.append((g1, g2))
-            continue
-
-        if _linea_parece_encabezado_o_cruce(l_limpia):
-            continue
-
-        sin_competicion = re.sub(
-            r"\b(?:2D|1D|3D|SL|CUP|AC|U19|U21|CCC|TPL|CHN|L2|L1)\b",
-            " ",
-            l_limpia,
-            flags=re.IGNORECASE,
-        )
-        tokens_num = re.findall(r"(?:^|[\s:])([0-7])(?=$|[\s:])", sin_competicion)
-        if len(tokens_num) > 3:
-            continue
-
-        for tok in tokens_num:
-            digitos_fila.append(int(tok))
-
-    if len(marcadores_directos) >= max(4, len(digitos_fila) // 2):
-        return marcadores_directos[:limite] if limite > 0 else marcadores_directos
-
-    parejas_apiladas: list[tuple[int, int]] = []
-    for idx in range(0, len(digitos_fila) - 1, 2):
-        parejas_apiladas.append((digitos_fila[idx], digitos_fila[idx + 1]))
-
-    if parejas_apiladas:
-        return parejas_apiladas[:limite] if limite > 0 else parejas_apiladas
-
-    return marcadores_directos[:limite] if limite > 0 else marcadores_directos
-
-
-def _detectar_equipos_bloques_ultimos_partidos(texto_ocr: str) -> list[str]:
-    encontrados: list[str] = []
-    for linea in texto_ocr.splitlines():
-        n_linea = normalizar_texto(linea)
-        if not any(
-            etiqueta in n_linea
-            for etiqueta in ("ultimos partidos:", "ultimos particos:", "uliimos pantioos:")
-        ):
-            continue
-        m = re.search(
-            r"(?:ultimos partidos|ultimos particos|uliimos pantioos):\s*(.+)",
-            n_linea,
-            flags=re.IGNORECASE,
-        )
-        if m:
-            limpio = re.sub(r"[^a-z0-9\s]", " ", m.group(1)).strip()
-            limpio = re.sub(r"\s+", " ", limpio)
-            candidato = limpio.title()
-            if _es_nombre_equipo_valido(candidato) and candidato not in encontrados:
-                encontrados.append(candidato)
-    return encontrados
-
-
-def _detectar_equipo_dominante_en_historial(texto_ocr: str) -> str:
-    """Detecta el equipo principal de una captura de últimos partidos por repetición o título."""
-    bloques = _detectar_equipos_bloques_ultimos_partidos(texto_ocr)
-    if bloques:
-        return bloques[0].lower()
-
-    conteo: Counter[str] = Counter()
-    for linea in texto_ocr.splitlines():
-        l_limpia = linea.strip()
-        if not l_limpia or _linea_es_fecha_o_hora(l_limpia) or _linea_parece_encabezado_o_cruce(l_limpia):
-            continue
-        limpia_nom = re.sub(r"[^A-Za-zÁÉÍÓÚÜØÑáéíóúüøñ\s]", " ", l_limpia)
-        limpia_nom = re.sub(r"\s+", " ", limpia_nom).strip()
-        if _es_nombre_equipo_valido(limpia_nom):
-            conteo[normalizar_texto(limpia_nom)] += 1
-
-    if conteo:
-        mejor_eq, veces = conteo.most_common(1)[0]
-        if veces >= 2:
-            return mejor_eq
-    return ""
-
-
-def _estimar_gf_gc_por_posicion(
-    texto_ocr: str, parejas: list[tuple[int, int]]
-) -> tuple[float | None, float | None]:
-    if not parejas:
-        return None, None
-
-    equipo_obj = _detectar_equipo_dominante_en_historial(texto_ocr)
-    tokens_obj = [
-        t
-        for t in re.findall(r"[a-z]{3,}", normalizar_texto(equipo_obj))
-        if t not in {"fc", "cd", "csd", "cf", "ud", "atl", "ind", "ssu", "club", "deportes"}
-    ]
-    if not tokens_obj:
-        return None, None
-
-    lineas_utiles = []
-    for linea in texto_ocr.splitlines():
-        l_limpia = linea.strip()
-        if not l_limpia or _linea_es_fecha_o_hora(l_limpia):
-            continue
-        if re.search(r"ultimos partidos:", normalizar_texto(l_limpia), flags=re.IGNORECASE):
-            continue
-        lineas_utiles.append(l_limpia)
-
-    idx_marcadores = [
-        idx
-        for idx, l in enumerate(lineas_utiles)
-        if re.search(r"(?<![.,\d])\d\s*[-–:]\s*\d(?![.,\d])", l)
-    ]
-
-    gf_sum = 0.0
-    gc_sum = 0.0
-    resueltos = 0
-
-    if len(idx_marcadores) == len(parejas):
-        for pos_idx, (g1, g2) in enumerate(parejas):
-            m_idx = idx_marcadores[pos_idx]
-            prev_idx = idx_marcadores[pos_idx - 1] + 1 if pos_idx > 0 else max(0, m_idx - 3)
-            next_idx = (
-                idx_marcadores[pos_idx + 1]
-                if pos_idx + 1 < len(idx_marcadores)
-                else min(len(lineas_utiles), m_idx + 3)
-            )
-
-            n_arriba = normalizar_texto(" ".join(lineas_utiles[prev_idx:m_idx]))
-            n_misma = normalizar_texto(lineas_utiles[m_idx])
-            n_abajo = normalizar_texto(" ".join(lineas_utiles[m_idx + 1 : next_idx]))
-
-            match_arriba = any(tok in n_arriba for tok in tokens_obj)
-            match_abajo = any(tok in n_abajo for tok in tokens_obj)
-            match_misma = any(tok in n_misma for tok in tokens_obj)
-
-            if match_arriba and not match_abajo:
-                gf_sum += g1
-                gc_sum += g2
-                resueltos += 1
-            elif match_abajo and not match_arriba:
-                gf_sum += g2
-                gc_sum += g1
-                resueltos += 1
-            elif match_misma:
-                pos_eq = min(
-                    (n_misma.find(tok) for tok in tokens_obj if n_misma.find(tok) >= 0),
-                    default=-1,
-                )
-                m_match = re.search(r"(?<![.,\d])\d\s*[-–:]\s*\d(?![.,\d])", n_misma)
-                if m_match and pos_eq >= 0:
-                    if pos_eq < m_match.start():
-                        gf_sum += g1
-                        gc_sum += g2
-                    else:
-                        gf_sum += g2
-                        gc_sum += g1
-                    resueltos += 1
-
-    # Si no se pudo resolver por fila, comprobar en qué lado del texto aparece más el equipo
-    if resueltos == 0:
-        texto_norm = normalizar_texto(texto_ocr)
-        apariciones = sum(texto_norm.count(tok) for tok in tokens_obj)
-        if apariciones >= 2:
-            # En listados de "Últimos partidos", el equipo suele figurar en cada fila;
-            # si g1 tiende a ser mayor cuando el equipo gana fuera o si g1/g2 está invertido,
-            # tomamos la pareja tal como está cuando el equipo es local y alternamos si es visitante.
-            total = len(parejas)
-            return (
-                round(min(2.60, max(0.30, sum(a for a, _ in parejas) / total)), 2),
-                round(min(2.60, max(0.30, sum(b for _, b in parejas) / total)), 2),
-            )
-        return None, None
-
-    # Si solo se resolvieron unos pocos partidos, completar el resto con proporción resuelta
-    total = len(parejas)
-    if resueltos < total:
-        media_gf = gf_sum / resueltos
-        media_gc = gc_sum / resueltos
-        gf_sum += media_gf * (total - resueltos)
-        gc_sum += media_gc * (total - resueltos)
-
-    return (
-        round(min(2.60, max(0.30, gf_sum / total)), 2),
-        round(min(2.60, max(0.30, gc_sum / total)), 2),
-    )
-
-
-def _resumen_bloque_equipo(texto_bloque: str, parejas_bloque: list[tuple[int, int]]) -> dict:
-    total = len(parejas_bloque)
-    if total == 0:
-        return {
-            "gf": 1.25,
-            "gc": 1.15,
-            "pct_over": 50.0,
-            "pct_under": 50.0,
-            "marcadores": [],
-        }
-
-    over_count = sum(1 for a, b in parejas_bloque if (a + b) > 2)
-    pct_over = round((over_count / total) * 100.0, 1)
-    pct_under = round(100.0 - pct_over, 1)
-
-    gf_pos, gc_pos = _estimar_gf_gc_por_posicion(texto_bloque, parejas_bloque)
-    if gf_pos is not None and gc_pos is not None:
-        gf_prom, gc_prom = gf_pos, gc_pos
-    else:
-        gf_prom = round(min(2.60, max(0.30, sum(a for a, _ in parejas_bloque) / total)), 2)
-        gc_prom = round(min(2.60, max(0.30, sum(b for _, b in parejas_bloque) / total)), 2)
-
-    return {
-        "gf": gf_prom,
-        "gc": gc_prom,
-        "pct_over": pct_over,
-        "pct_under": pct_under,
-        "marcadores": [f"{a}-{b}" for a, b in parejas_bloque],
-    }
-
-
-def extraer_resultados_captura(texto_ocr: str, texto_franja: str = "") -> dict:
-    parejas_full = _extraer_parejas_de_texto(texto_ocr, limite=10)
-    parejas_franja = _extraer_parejas_de_texto(texto_franja, limite=10)
-
-    if len(parejas_full) >= len(parejas_franja):
-        parejas = parejas_full
-    else:
-        parejas = parejas_franja
-
-    total = len(parejas)
-    if total == 0:
-        return {
-            "marcadores": [],
-            "total": 0,
-            "pct_over": None,
-            "pct_under": None,
-            "gf_prom": None,
-            "gc_prom": None,
-            "parejas": [],
-            "raw_ocr": texto_ocr.strip(),
-            "raw_franja": texto_franja.strip(),
-        }
-
-    resumen = _resumen_bloque_equipo(texto_ocr, parejas)
-    return {
-        "marcadores": resumen["marcadores"],
-        "total": total,
-        "pct_over": resumen["pct_over"],
-        "pct_under": resumen["pct_under"],
-        "gf_prom": resumen["gf"],
-        "gc_prom": resumen["gc"],
-        "parejas": parejas,
-        "raw_ocr": texto_ocr.strip(),
-        "raw_franja": texto_franja.strip(),
-    }
-
-
-def _es_token_basura_ocr(token: str) -> bool:
-    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜØÑáéíóúüøñ]", "", token)
-    bajo = normalizar_texto(limpio)
-    if len(bajo) < 3:
-        return True
-    if bajo.upper() in PALABRAS_RUIDO:
-        return True
-    if len(set(bajo)) == 1:
-        return True
-    if len(bajo) <= 7 and re.search(r"[A-Z]{2,}[a-z]+[A-Z]|[a-z]+[A-Z]{2,}", limpio):
-        return True
-    if re.search(
-        r"(?:aaa|eee|iii|ooo|uuu|aa|ee|ii|oo|uu|ww|bb|dd|ff|gg|hh|jj|kk|mm|pp|qq|rr|tt|vv|xx|yy|zz|bs|ts|ck|xz|zq|nr|tl)",
-        bajo,
-    ):
-        return True
-    if len(bajo) >= 5 and not re.search(r"[aeiouø]", bajo):
-        return True
-    return False
-
-
-def _es_nombre_equipo_valido(nombre: str) -> bool:
-    if any(ch in nombre for ch in (":", "/", "\\", "#", "!", "?", "@", "$", "%", "&", "*")):
-        return False
-    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜØÑáéíóúüøñ0-9\s.]", "", nombre).strip()
-    if len(limpio) < 4 or len(limpio) > 26:
-        return False
-    palabras = limpio.split()
-    if not palabras or len(palabras) > 3:
-        return False
-    if len(palabras) == 1 and len(palabras[0]) < 4:
-        return False
-    if any(len(p) <= 2 for p in palabras):
-        return False
-    if all(len(p) <= 4 for p in palabras):
-        return False
-    if normalizar_texto(limpio) in {"casa", "fuera", "local", "visitante"}:
-        return False
-    mayus = normalizar_texto(limpio).upper()
-    if any(palabra in mayus for palabra in PALABRAS_RUIDO):
-        return False
-    if any(_es_token_basura_ocr(p) for p in palabras):
-        return False
-    if sum(c.isalpha() for c in limpio) < 4:
-        return False
-    return True
-
-
-def limpiar_lineas_ocr(texto_ocr: str) -> list[str]:
-    lineas_limpias = []
-    for linea in texto_ocr.splitlines():
-        limpia = re.sub(r"[«»©®™°|{}~<>\\#!$%&*?]", " ", linea).strip()
-        if not limpia or _linea_es_fecha_o_hora(limpia):
-            continue
-
-        limpia = re.sub(r"\bSTREAM\b", " ", limpia, flags=re.IGNORECASE)
-        limpia = re.sub(r"\s+", " ", limpia).strip(" -.")
-        if not limpia:
-            continue
-
-        if "_" in limpia or "=" in limpia:
-            continue
-
-        if limpia.startswith("@") or re.fullmatch(r"1\s+[xX]{1,2}\s+2", limpia):
-            continue
-
-        mayus = normalizar_texto(limpia).upper()
-        if any(palabra in mayus for palabra in PALABRAS_RUIDO):
-            continue
-
-        tokens = limpia.split()
-        if tokens and all(tok.isupper() and len(tok) <= 4 for tok in tokens):
-            continue
-
-        if tokens and all(_es_token_basura_ocr(tok) for tok in tokens):
-            continue
-
-        letras = sum(c.isalpha() for c in limpia)
-        if letras < 4:
-            continue
-
-        lineas_limpias.append(limpia)
-
-    return lineas_limpias
-
-
-def _extraer_equipos_de_linea(linea: str) -> list[str]:
-    partes = re.split(
-        r"\s*(?:\bvs\.?\b|\s+-\s+|\d{1,2}:\d{2})\s*", linea, flags=re.IGNORECASE
-    )
-    encontrados: list[str] = []
-    for parte in partes:
-        if ":" in parte:
-            continue
-        limpia_parte = re.sub(r"\b\d+\b", "", parte).strip(" -./")
-        limpia_parte = re.sub(r"\s+", " ", limpia_parte).strip()
-        if not _es_nombre_equipo_valido(limpia_parte):
-            continue
-        if limpia_parte.isupper() and len(limpia_parte) <= 4:
-            continue
-        if limpia_parte not in encontrados:
-            encontrados.append(limpia_parte)
-    return encontrados
-
-
-def sugerir_equipos_candidatos(texto_ocr: str) -> tuple[str, str]:
-    bloques_eq = _detectar_equipos_bloques_ultimos_partidos(texto_ocr)
-    if len(bloques_eq) >= 2:
-        return bloques_eq[0], bloques_eq[1]
-
-    lineas = limpiar_lineas_ocr(texto_ocr)
-    candidatos_cruce: list[str] = []
-    equipos: list[str] = []
-
-    for linea in lineas:
-        es_cruce = bool(
-            re.search(r"\bvs\.?\b", linea, flags=re.IGNORECASE)
-            or re.search(r"\b\d{1,2}:\d{2}\b", linea)
-        )
-
-        if not es_cruce and re.search(r"\d", linea):
-            continue
-
-        partes_linea = _extraer_equipos_de_linea(linea)
-        if es_cruce and len(partes_linea) >= 2:
-            for eq in partes_linea:
-                if eq not in candidatos_cruce:
-                    candidatos_cruce.append(eq)
-
-        for eq in partes_linea:
-            if eq not in equipos:
-                equipos.append(eq)
-
-    if len(candidatos_cruce) >= 2:
-        return candidatos_cruce[0], candidatos_cruce[1]
-
-    if len(equipos) >= 2:
-        return equipos[0], equipos[1]
-
-    if bloques_eq:
-        return bloques_eq[0], "Visitante"
-
-    return "", ""
-
-
-def extraer_datos_captura_lote(
-    texto_ocr_1: str,
-    texto_franja_1: str = "",
-    texto_ocr_2: str = "",
-    texto_franja_2: str = "",
-) -> dict:
-    texto_combinado = "\n".join(t for t in (texto_ocr_1, texto_ocr_2) if t.strip())
-    local_sug, vis_sug = sugerir_equipos_candidatos(texto_combinado)
-
-    r1 = (
-        extraer_resultados_captura(texto_ocr_1, texto_franja_1)
-        if texto_ocr_1.strip() or texto_franja_1.strip()
-        else None
-    )
-    r2 = (
-        extraer_resultados_captura(texto_ocr_2, texto_franja_2)
-        if texto_ocr_2.strip() or texto_franja_2.strip()
-        else None
-    )
-
-    if r1 is not None and r2 is not None:
-        res_l = {
-            "gf": r1["gf_prom"] if r1["gf_prom"] is not None else 1.25,
-            "gc": r1["gc_prom"] if r1["gc_prom"] is not None else 1.15,
-            "pct_over": r1["pct_over"] if r1["pct_over"] is not None else 50.0,
-            "pct_under": r1["pct_under"] if r1["pct_under"] is not None else 50.0,
-            "marcadores": r1["marcadores"],
-        }
-        res_v = {
-            "gf": r2["gf_prom"] if r2["gf_prom"] is not None else 1.20,
-            "gc": r2["gc_prom"] if r2["gc_prom"] is not None else 1.15,
-            "pct_over": r2["pct_over"] if r2["pct_over"] is not None else 50.0,
-            "pct_under": r2["pct_under"] if r2["pct_under"] is not None else 50.0,
-            "marcadores": r2["marcadores"],
-        }
-        parejas_combinadas = (r1["parejas"][:10] + r2["parejas"][:10])[:20]
-        raw_ocr = (
-            f"--- CAPTURA 1 ---\n{texto_ocr_1.strip()}\n\n--- CAPTURA 2 ---\n{texto_ocr_2.strip()}"
-        ).strip()
-        raw_franja = (
-            f"--- FRANJA 1 ---\n{texto_franja_1.strip()}\n\n--- FRANJA 2 ---\n{texto_franja_2.strip()}"
-        ).strip()
-        return {
-            "local": local_sug,
-            "visitante": vis_sug,
-            "gf_local": res_l["gf"],
-            "gc_local": res_l["gc"],
-            "gf_vis": res_v["gf"],
-            "gc_vis": res_v["gc"],
-            "pct_over_local": res_l["pct_over"],
-            "pct_under_local": res_l["pct_under"],
-            "pct_over_vis": res_v["pct_over"],
-            "pct_under_vis": res_v["pct_under"],
-            "total_marcadores": len(parejas_combinadas),
-            "marcadores": [f"{a}-{b}" for a, b in parejas_combinadas],
-            "raw_ocr": raw_ocr,
-            "raw_franja": raw_franja,
-        }
-
-    if r1 is not None and r1["total"] > 0:
-        p_l = r1["parejas"][:10]
-        res_l = _resumen_bloque_equipo(texto_ocr_1, p_l)
-        res_v = {
-            "gf": max(0.45, round(res_l["gc"] * 0.90 + 0.05, 2)),
-            "gc": max(0.45, round(res_l["gf"] * 0.90 + 0.05, 2)),
-            "pct_over": res_l["pct_over"],
-            "pct_under": res_l["pct_under"],
-            "marcadores": [],
-        }
-        return {
-            "local": local_sug,
-            "visitante": vis_sug,
-            "gf_local": res_l["gf"],
-            "gc_local": res_l["gc"],
-            "gf_vis": res_v["gf"],
-            "gc_vis": res_v["gc"],
-            "pct_over_local": res_l["pct_over"],
-            "pct_under_local": res_l["pct_under"],
-            "pct_over_vis": res_v["pct_over"],
-            "pct_under_vis": res_v["pct_under"],
-            "total_marcadores": len(p_l),
-            "marcadores": [f"{a}-{b}" for a, b in p_l],
-            "raw_ocr": texto_ocr_1.strip(),
-            "raw_franja": texto_franja_1.strip(),
-        }
-
-    if r2 is not None and r2["total"] > 0:
-        p_v = r2["parejas"][:10]
-        res_v = _resumen_bloque_equipo(texto_ocr_2, p_v)
-        res_l = {
-            "gf": max(0.45, round(res_v["gc"] * 0.90 + 0.05, 2)),
-            "gc": max(0.45, round(res_v["gf"] * 0.90 + 0.05, 2)),
-            "pct_over": res_v["pct_over"],
-            "pct_under": res_v["pct_under"],
-            "marcadores": [],
-        }
-        return {
-            "local": local_sug,
-            "visitante": vis_sug,
-            "gf_local": res_l["gf"],
-            "gc_local": res_l["gc"],
-            "gf_vis": res_v["gf"],
-            "gc_vis": res_v["gc"],
-            "pct_over_local": res_l["pct_over"],
-            "pct_under_local": res_l["pct_under"],
-            "pct_over_vis": res_v["pct_over"],
-            "pct_under_vis": res_v["pct_under"],
-            "total_marcadores": len(p_v),
-            "marcadores": [f"{a}-{b}" for a, b in p_v],
-            "raw_ocr": texto_ocr_2.strip(),
-            "raw_franja": texto_franja_2.strip(),
-        }
-
-    return {
-        "local": local_sug,
-        "visitante": vis_sug,
-        "gf_local": 1.25,
-        "gc_local": 1.15,
-        "gf_vis": 1.20,
-        "gc_vis": 1.15,
-        "pct_over_local": 50.0,
-        "pct_under_local": 50.0,
-        "pct_over_vis": 50.0,
-        "pct_under_vis": 50.0,
-        "total_marcadores": 0,
-        "marcadores": [],
-        "raw_ocr": texto_combinado.strip(),
-        "raw_franja": "\n".join(t for t in (texto_franja_1, texto_franja_2) if t.strip()).strip(),
-    }
-
-
 def _rho_ajustado_por_empate(cuota_empate: float | None) -> float:
     rho_base = -0.07
     if not cuota_empate or cuota_empate <= 1.05:
@@ -1253,7 +562,7 @@ def calcular_xg_moderado(
     gf_v = min(max(gf_vis_10, 0.25), 2.50)
     gc_v = min(max(gc_vis_10, 0.25), 2.50)
 
-    sin_datos_ocr_reales = (
+    sin_datos_base = (
         pct_over_local is not None
         and pct_over_vis is not None
         and abs(pct_over_local - 50.0) < 0.01
@@ -1269,7 +578,7 @@ def calcular_xg_moderado(
     xg_local *= fac_pais_medio
     xg_visitante *= fac_pais_medio
 
-    if pct_over_local is not None and pct_over_vis is not None and not sin_datos_ocr_reales:
+    if pct_over_local is not None and pct_over_vis is not None and not sin_datos_base:
         pct_medio_over = (pct_over_local + pct_over_vis) / 2.0
         ajuste_tendencia = 1.0 + ((pct_medio_over - 50.0) / 100.0) * 0.35
         ajuste_tendencia = min(1.14, max(0.86, ajuste_tendencia))
@@ -1281,14 +590,12 @@ def calcular_xg_moderado(
         imp_v = 1.0 / cuota_vis
         if (imp_l + imp_v) > 0:
             ratio_1x2 = imp_l / (imp_l + imp_v)
-            intensidad_1x2 = 0.55 if sin_datos_ocr_reales else 0.38
+            intensidad_1x2 = 0.55 if sin_datos_base else 0.38
             sesgo = 1.0 + ((ratio_1x2 - 0.50) * intensidad_1x2)
             sesgo = min(1.26, max(0.74, sesgo))
             xg_local *= sesgo
             xg_visitante *= (2.0 - sesgo)
 
-            # Evita contradicciones extremas si las cuotas señalan un favorito muy claro
-            # pero el OCR asignó más xG al no favorito por lectura invertida.
             if ratio_1x2 < 0.25 and xg_local > xg_visitante * 1.15:
                 total_par = xg_local + xg_visitante
                 xg_visitante = total_par * 0.62
@@ -1298,7 +605,7 @@ def calcular_xg_moderado(
                 xg_local = total_par * 0.62
                 xg_visitante = total_par * 0.38
 
-            if sin_datos_ocr_reales:
+            if sin_datos_base:
                 desequilibrio = abs(ratio_1x2 - 0.50) * 2.0
                 if desequilibrio >= 0.45:
                     f_fav = min(1.14, 1.0 + ((desequilibrio - 0.45) * 0.25))
@@ -1695,8 +1002,6 @@ def renderizar_resultado_rapido(
     xg_v: float,
     top_3: list[dict],
     pct_eq: dict[str, float],
-    ocr_res_1: dict,
-    ocr_res_2: dict,
 ) -> None:
     if resultado["decision"] == "APOSTAR":
         st.success(
@@ -1714,30 +1019,8 @@ def renderizar_resultado_rapido(
 
     renderizar_bloque_top_3(top_3)
 
-    with st.expander("Detalle completo (OCR, % equipos y filtros)", expanded=False):
+    with st.expander("Detalle completo (% equipos y filtros)", expanded=False):
         st.markdown(f"**{partido_label}**")
-        if ocr_res_1.get("total", 0) > 0:
-            st.caption(
-                f"Captura 1 ({ocr_res_1['total']}): {', '.join(ocr_res_1['marcadores'])} → "
-                f"GF {ocr_res_1.get('gf_prom', 0):.2f} / GC {ocr_res_1.get('gc_prom', 0):.2f} · "
-                f"{ocr_res_1['pct_over']:.0f}% +2.5 / {ocr_res_1['pct_under']:.0f}% -2.5"
-            )
-        if ocr_res_1.get("raw_franja"):
-            st.text_area("OCR Franja Cap. 1 (raw)", value=ocr_res_1["raw_franja"], height=90)
-        if ocr_res_1.get("raw_ocr"):
-            st.text_area("OCR Completo Cap. 1 (raw)", value=ocr_res_1["raw_ocr"], height=120)
-
-        if ocr_res_2.get("total", 0) > 0:
-            st.caption(
-                f"Captura 2 ({ocr_res_2['total']}): {', '.join(ocr_res_2['marcadores'])} → "
-                f"GF {ocr_res_2.get('gf_prom', 0):.2f} / GC {ocr_res_2.get('gc_prom', 0):.2f} · "
-                f"{ocr_res_2['pct_over']:.0f}% +2.5 / {ocr_res_2['pct_under']:.0f}% -2.5"
-            )
-        if ocr_res_2.get("raw_franja"):
-            st.text_area("OCR Franja Cap. 2 (raw)", value=ocr_res_2["raw_franja"], height=90)
-        if ocr_res_2.get("raw_ocr"):
-            st.text_area("OCR Completo Cap. 2 (raw)", value=ocr_res_2["raw_ocr"], height=120)
-
         st.caption(
             f"Local: {pct_eq['over_local']:.1f}% +2.5 / {pct_eq['under_local']:.1f}% -2.5 · "
             f"Visitante: {pct_eq['over_vis']:.1f}% +2.5 / {pct_eq['under_vis']:.1f}% -2.5"
@@ -1746,9 +1029,31 @@ def renderizar_resultado_rapido(
             st.dataframe(resultado["desglose"], width="stretch", hide_index=True)
 
 
-def procesar_lote_10_partidos(
-    filas_entrada: list[dict],
-    psm: int,
+def _df_lote_vacio() -> pd.DataFrame:
+    filas = []
+    for i in range(1, NUM_PARTIDOS_LOTE + 1):
+        filas.append(
+            {
+                "Local": "",
+                "Visitante": "",
+                "GF_L": 1.40,
+                "GC_L": 1.25,
+                "Over_L": 50.0,
+                "GF_V": 1.30,
+                "GC_V": 1.25,
+                "Over_V": 50.0,
+                "1": "",
+                "X": "",
+                "2": "",
+                "+2.5": "",
+                "-2.5": "",
+            }
+        )
+    return pd.DataFrame(filas)
+
+
+def procesar_lote_desde_tabla(
+    df_datos: pd.DataFrame,
     min_edge_pct: float,
     min_cuota_over: float,
     min_cuota_under: float,
@@ -1757,75 +1062,36 @@ def procesar_lote_10_partidos(
 ) -> list[dict]:
     resultados_lote: list[dict] = []
 
-    for idx, fila in enumerate(filas_entrada, start=1):
-        archivo_1 = fila.get("archivo_1")
-        archivo_2 = fila.get("archivo_2")
-        local_manual = (fila.get("local_manual") or "").strip()
-        vis_manual = (fila.get("vis_manual") or "").strip()
-        cuota_1 = parsear_cuota(fila.get("cuota_1", ""))
-        cuota_x = parsear_cuota(fila.get("cuota_x", ""))
-        cuota_2 = parsear_cuota(fila.get("cuota_2", ""))
-        cuota_o25 = parsear_cuota(fila.get("cuota_o25", ""))
-        cuota_u25 = parsear_cuota(fila.get("cuota_u25", ""))
+    for idx, fila in enumerate(df_datos.to_dict(orient="records"), start=1):
+        local_txt = str(fila.get("Local") or "").strip()
+        vis_txt = str(fila.get("Visitante") or "").strip()
+        cuota_1 = parsear_cuota(fila.get("1"))
+        cuota_x = parsear_cuota(fila.get("X"))
+        cuota_2 = parsear_cuota(fila.get("2"))
+        cuota_o25 = parsear_cuota(fila.get("+2.5"))
+        cuota_u25 = parsear_cuota(fila.get("-2.5"))
 
-        if (
-            archivo_1 is None
-            and archivo_2 is None
-            and not local_manual
-            and not vis_manual
-            and not any([cuota_1, cuota_x, cuota_2, cuota_o25, cuota_u25])
-        ):
+        if not local_txt and not vis_txt and not any([cuota_1, cuota_x, cuota_2, cuota_o25, cuota_u25]):
             continue
 
-        datos_ocr = {
-            "local": local_manual or f"Local {idx}",
-            "visitante": vis_manual or f"Visitante {idx}",
-            "gf_local": 1.25,
-            "gc_local": 1.15,
-            "gf_vis": 1.20,
-            "gc_vis": 1.15,
-            "pct_over_local": 50.0,
-            "pct_under_local": 50.0,
-            "pct_over_vis": 50.0,
-            "pct_under_vis": 50.0,
-            "total_marcadores": 0,
-            "marcadores": [],
-            "raw_ocr": "",
-            "raw_franja": "",
-        }
+        gf_l = parsear_numero(fila.get("GF_L"), 1.40)
+        gc_l = parsear_numero(fila.get("GC_L"), 1.25)
+        pct_o_l = min(100.0, max(0.0, parsear_numero(fila.get("Over_L"), 50.0)))
+        gf_v = parsear_numero(fila.get("GF_V"), 1.30)
+        gc_v = parsear_numero(fila.get("GC_V"), 1.25)
+        pct_o_v = min(100.0, max(0.0, parsear_numero(fila.get("Over_V"), 50.0)))
 
-        if archivo_1 is not None or archivo_2 is not None:
-            t_full_1 = ""
-            t_franja_1 = ""
-            t_full_2 = ""
-            t_franja_2 = ""
-            if archivo_1 is not None:
-                raw_1 = archivo_1.getvalue()
-                t_full_1 = ejecutar_ocr_bytes(raw_1, psm=psm)
-                t_franja_1 = ejecutar_ocr_franja_marcadores(raw_1)
-            if archivo_2 is not None:
-                raw_2 = archivo_2.getvalue()
-                t_full_2 = ejecutar_ocr_bytes(raw_2, psm=psm)
-                t_franja_2 = ejecutar_ocr_franja_marcadores(raw_2)
-
-            extraido = extraer_datos_captura_lote(
-                t_full_1, t_franja_1, t_full_2, t_franja_2
-            )
-            datos_ocr.update(extraido)
-            datos_ocr["local"] = local_manual or (datos_ocr["local"] or f"Local {idx}")
-            datos_ocr["visitante"] = vis_manual or (datos_ocr["visitante"] or f"Visitante {idx}")
-        else:
-            datos_ocr["local"] = local_manual or f"Local {idx}"
-            datos_ocr["visitante"] = vis_manual or f"Visitante {idx}"
+        nombre_local = local_txt or f"Local {idx}"
+        nombre_vis = vis_txt or f"Visitante {idx}"
 
         xg_l, xg_v = calcular_xg_moderado(
-            gf_local_10=datos_ocr["gf_local"],
-            gc_local_10=datos_ocr["gc_local"],
-            gf_vis_10=datos_ocr["gf_vis"],
-            gc_vis_10=datos_ocr["gc_vis"],
+            gf_local_10=gf_l,
+            gc_local_10=gc_l,
+            gf_vis_10=gf_v,
+            gc_vis_10=gc_v,
             cuota_empate=cuota_x,
-            pct_over_local=datos_ocr["pct_over_local"],
-            pct_over_vis=datos_ocr["pct_over_vis"],
+            pct_over_local=pct_o_l,
+            pct_over_vis=pct_o_v,
             cuota_local=cuota_1,
             cuota_vis=cuota_2,
             cuota_over_25=cuota_o25,
@@ -1862,7 +1128,7 @@ def procesar_lote_10_partidos(
         resultados_lote.append(
             {
                 "n": idx,
-                "partido": f"{datos_ocr['local']} vs {datos_ocr['visitante']}",
+                "partido": f"{nombre_local} vs {nombre_vis}",
                 "xg_l": xg_l,
                 "xg_v": xg_v,
                 "xg_total": xg_total,
@@ -1872,7 +1138,14 @@ def procesar_lote_10_partidos(
                 else f"1:{cuota_1 or '-'} · X:{cuota_x or '-'} · 2:{cuota_2 or '-'}",
                 "evaluacion": evaluacion,
                 "top_3": top_3,
-                "datos_ocr": datos_ocr,
+                "stats": {
+                    "gf_l": gf_l,
+                    "gc_l": gc_l,
+                    "pct_o_l": pct_o_l,
+                    "gf_v": gf_v,
+                    "gc_v": gc_v,
+                    "pct_o_v": pct_o_v,
+                },
             }
         )
 
@@ -1885,8 +1158,6 @@ if "pendiente_api_updates" not in st.session_state:
     st.session_state["pendiente_api_updates"] = {}
 if "resultados_lote_10" not in st.session_state:
     st.session_state["resultados_lote_10"] = []
-if "ocr_error_msg" not in st.session_state:
-    st.session_state["ocr_error_msg"] = ""
 
 nonce = st.session_state["reset_nonce"]
 
@@ -1906,6 +1177,8 @@ CLAVES_DINAMICAS = {
     "cuota_over_25_txt",
     "cuota_under_25_txt",
     "cuota_empate_txt",
+    "marcadores_local_txt",
+    "marcadores_vis_txt",
 }
 
 for clave, valor_ini in VALORES_POR_DEFECTO.items():
@@ -1933,9 +1206,6 @@ def limpiar_todo_estado() -> None:
     st.session_state["resultados_lote_10"] = []
     st.session_state["api_info_msg"] = ""
     st.session_state["api_warn_msg"] = ""
-    st.session_state["ocr_error_msg"] = ""
-    st.session_state["ultimo_auto_fetch"] = ""
-    st.session_state["ultimo_ocr_pct_sync"] = ""
     st.session_state[f"equipo_local_input_{nuevo_nonce}"] = ""
     st.session_state[f"equipo_visitante_input_{nuevo_nonce}"] = ""
     st.session_state[f"pais_local_txt_{nuevo_nonce}"] = ""
@@ -1953,14 +1223,8 @@ def limpiar_todo_estado() -> None:
     st.session_state[f"cuota_over_25_txt_{nuevo_nonce}"] = ""
     st.session_state[f"cuota_under_25_txt_{nuevo_nonce}"] = ""
     st.session_state[f"cuota_empate_txt_{nuevo_nonce}"] = ""
-    for idx_lote in range(1, NUM_PARTIDOS_LOTE + 1):
-        st.session_state[f"lote_loc_{idx_lote}_{nuevo_nonce}"] = ""
-        st.session_state[f"lote_vis_{idx_lote}_{nuevo_nonce}"] = ""
-        st.session_state[f"lote_c1_{idx_lote}_{nuevo_nonce}"] = ""
-        st.session_state[f"lote_cx_{idx_lote}_{nuevo_nonce}"] = ""
-        st.session_state[f"lote_c2_{idx_lote}_{nuevo_nonce}"] = ""
-        st.session_state[f"lote_co_{idx_lote}_{nuevo_nonce}"] = ""
-        st.session_state[f"lote_cu_{idx_lote}_{nuevo_nonce}"] = ""
+    st.session_state[f"marcadores_local_txt_{nuevo_nonce}"] = ""
+    st.session_state[f"marcadores_vis_txt_{nuevo_nonce}"] = ""
 
 
 def encolar_estadisticas_desde_api(
@@ -2038,33 +1302,17 @@ def encolar_estadisticas_desde_api(
 
 top_h1, top_h2 = st.columns([4, 1])
 with top_h1:
-    st.title("⚽ Detector +2.5 / -2.5")
+    st.title("⚽ Detector +2.5 / -2.5 (Sin OCR)")
 with top_h2:
     st.button("🧹 Limpiar", on_click=limpiar_todo_estado, use_container_width=True)
 
-tess_ok, tess_info = comprobar_tesseract_instalado()
-if not tess_ok:
-    registrar_aviso_ocr(tess_info)
-
-if st.session_state.get("ocr_error_msg"):
-    st.warning(
-        f"⚠️ **Aviso OCR:** {st.session_state['ocr_error_msg']} "
-        "Puedes seguir usando la app escribiendo Local/Visitante y cuotas a mano."
-    )
-
-with st.expander("Ajustes API, OCR y filtros", expanded=False):
+with st.expander("Ajustes API y filtros", expanded=False):
     api_key_input = st.text_input(
         "GOAL API / API Key",
         type="password",
         placeholder="Opcional si ya está en Secrets",
         key=f"api_key_input_{nonce}",
     )
-    auto_fetch = st.checkbox(
-        "Auto-cargar API al detectar/cambiar equipos (modo 1 partido)",
-        value=False,
-        key=f"auto_fetch_{nonce}",
-    )
-    psm = st.selectbox("PSM OCR", options=[6, 4, 11, 3], index=0, key=f"psm_{nonce}")
     f1, f2, f3 = st.columns(3)
     with f1:
         min_edge_pct = st.number_input(
@@ -2084,108 +1332,47 @@ with st.expander("Ajustes API, OCR y filtros", expanded=False):
         min_cuota_under = st.number_input(
             "Cuota mín. -2.5", min_value=1.20, max_value=3.00, value=1.45, step=0.05
         )
-        if st.button("Reescanear OCR"):
-            st.session_state["ocr_error_msg"] = ""
-            st.cache_data.clear()
 
-tab_lote, tab_simple = st.tabs(["📦 Lote de 10 partidos", "🎯 Partido único (2 capturas)"])
+tab_lote, tab_simple = st.tabs(["📊 Tabla editable (hasta 10 partidos)", "🎯 Partido único (marcadores / GF-GC)"])
 
 with tab_lote:
     st.markdown(
-        f"Sube o pega **hasta 2 capturas por partido** (hasta **{NUM_PARTIDOS_LOTE} partidos**), "
-        "rellena las cuotas **1X2** de Winamax (y opcionalmente `+2.5` / `-2.5`) y pulsa **Calcular todos los partidos**."
+        "Rellena o pega los datos en la tabla (**GF/GC** y **Over_%** de los últimos 10 partidos + cuotas **1X2**, **+2.5** y **-2.5**) "
+        "y pulsa **Calcular todos los partidos**."
     )
 
-    with st.form(key=f"form_lote_10_{nonce}", clear_on_submit=False):
-        entradas_lote: list[dict] = []
-        for i in range(1, NUM_PARTIDOS_LOTE + 1):
-            with st.container(border=True):
-                c_img1, c_img2, c_loc, c_vis = st.columns([1.8, 1.8, 1.5, 1.5])
-                with c_img1:
-                    arch1_i = st.file_uploader(
-                        f"P{i} Captura 1 (Local)",
-                        type=["png", "jpg", "jpeg", "webp"],
-                        key=f"lote_img1_{i}_{nonce}",
-                    )
-                with c_img2:
-                    arch2_i = st.file_uploader(
-                        f"P{i} Captura 2 (Visitante)",
-                        type=["png", "jpg", "jpeg", "webp"],
-                        key=f"lote_img2_{i}_{nonce}",
-                    )
-                with c_loc:
-                    loc_i = st.text_input(
-                        f"Local (P{i})",
-                        placeholder="Opcional (auto OCR)",
-                        key=f"lote_loc_{i}_{nonce}",
-                    )
-                with c_vis:
-                    vis_i = st.text_input(
-                        f"Visitante (P{i})",
-                        placeholder="Opcional (auto OCR)",
-                        key=f"lote_vis_{i}_{nonce}",
-                    )
+    df_editado = st.data_editor(
+        _df_lote_vacio(),
+        num_rows="fixed",
+        use_container_width=True,
+        hide_index=False,
+        key=f"tabla_lote_10_{nonce}",
+        column_config={
+            "Local": st.column_config.TextColumn("Local", width="medium"),
+            "Visitante": st.column_config.TextColumn("Visitante", width="medium"),
+            "GF_L": st.column_config.NumberColumn("GF L", min_value=0.0, max_value=6.0, step=0.05, format="%.2f"),
+            "GC_L": st.column_config.NumberColumn("GC L", min_value=0.0, max_value=6.0, step=0.05, format="%.2f"),
+            "Over_L": st.column_config.NumberColumn("%+2.5 L", min_value=0.0, max_value=100.0, step=1.0, format="%.1f"),
+            "GF_V": st.column_config.NumberColumn("GF V", min_value=0.0, max_value=6.0, step=0.05, format="%.2f"),
+            "GC_V": st.column_config.NumberColumn("GC V", min_value=0.0, max_value=6.0, step=0.05, format="%.2f"),
+            "Over_V": st.column_config.NumberColumn("%+2.5 V", min_value=0.0, max_value=100.0, step=1.0, format="%.1f"),
+            "1": st.column_config.TextColumn("1", width="small"),
+            "X": st.column_config.TextColumn("X", width="small"),
+            "2": st.column_config.TextColumn("2", width="small"),
+            "+2.5": st.column_config.TextColumn("+2.5", width="small"),
+            "-2.5": st.column_config.TextColumn("-2.5", width="small"),
+        },
+    )
 
-                if arch1_i is not None or arch2_i is not None:
-                    v_col1, v_col2, _ = st.columns([1.8, 1.8, 3.0])
-                    with v_col1:
-                        if arch1_i is not None:
-                            st.image(arch1_i, caption=f"P{i} · Captura 1", width=260)
-                    with v_col2:
-                        if arch2_i is not None:
-                            st.image(arch2_i, caption=f"P{i} · Captura 2", width=260)
-
-                c_1, c_x, c_2, c_o, c_u = st.columns(5)
-                with c_1:
-                    c1_txt = st.text_input(
-                        f"1 (P{i})", placeholder="1.90", key=f"lote_c1_{i}_{nonce}"
-                    )
-                with c_x:
-                    cx_txt = st.text_input(
-                        f"X (P{i})", placeholder="3.30", key=f"lote_cx_{i}_{nonce}"
-                    )
-                with c_2:
-                    c2_txt = st.text_input(
-                        f"2 (P{i})", placeholder="3.80", key=f"lote_c2_{i}_{nonce}"
-                    )
-                with c_o:
-                    co_txt = st.text_input(
-                        f"+2.5 (P{i})", placeholder="1.80", key=f"lote_co_{i}_{nonce}"
-                    )
-                with c_u:
-                    cu_txt = st.text_input(
-                        f"-2.5 (P{i})", placeholder="2.00", key=f"lote_cu_{i}_{nonce}"
-                    )
-
-                entradas_lote.append(
-                    {
-                        "archivo_1": arch1_i,
-                        "archivo_2": arch2_i,
-                        "local_manual": loc_i,
-                        "vis_manual": vis_i,
-                        "cuota_1": c1_txt,
-                        "cuota_x": cx_txt,
-                        "cuota_2": c2_txt,
-                        "cuota_o25": co_txt,
-                        "cuota_u25": cu_txt,
-                    }
-                )
-
-        btn_calcular_lote = st.form_submit_button(
-            "🚀 Calcular todos los partidos", type="primary", use_container_width=True
+    if st.button("🚀 Calcular todos los partidos", type="primary", use_container_width=True):
+        st.session_state["resultados_lote_10"] = procesar_lote_desde_tabla(
+            df_datos=df_editado,
+            min_edge_pct=min_edge_pct,
+            min_cuota_over=min_cuota_over,
+            min_cuota_under=min_cuota_under,
+            min_prob_over_pct=min_prob_over_pct,
+            min_prob_under_pct=min_prob_under_pct,
         )
-
-    if btn_calcular_lote:
-        with st.spinner("Analizando capturas, xG, +2.5/-2.5 y Top 3 resultados exactos..."):
-            st.session_state["resultados_lote_10"] = procesar_lote_10_partidos(
-                filas_entrada=entradas_lote,
-                psm=psm,
-                min_edge_pct=min_edge_pct,
-                min_cuota_over=min_cuota_over,
-                min_cuota_under=min_cuota_under,
-                min_prob_over_pct=min_prob_over_pct,
-                min_prob_under_pct=min_prob_under_pct,
-            )
 
     res_lote = st.session_state.get("resultados_lote_10", [])
     if res_lote:
@@ -2213,10 +1400,11 @@ with tab_lote:
 
         for item in res_lote:
             ev = item["evaluacion"]
-            if ev["decision"] == "APOSTAR":
-                etiqueta_dec = f"✅ APOSTAR {ev['mercado']} @ {ev['cuota']:.2f}"
-            else:
-                etiqueta_dec = "⛔ NO APOSTAR"
+            etiqueta_dec = (
+                f"✅ APOSTAR {ev['mercado']} @ {ev['cuota']:.2f}"
+                if ev["decision"] == "APOSTAR"
+                else "⛔ NO APOSTAR"
+            )
             cabecera = (
                 f"Partido {item['n']}: {item['partido']} — "
                 f"{etiqueta_dec} (xG {item['xg_total']:.2f})"
@@ -2233,125 +1421,22 @@ with tab_lote:
                 )
                 renderizar_bloque_top_3(item["top_3"])
 
-                d_ocr = item["datos_ocr"]
-                marc_txt = ", ".join(d_ocr["marcadores"]) if d_ocr["marcadores"] else "ninguno"
+                st_d = item["stats"]
                 st.caption(
-                    f"Marcadores OCR ({d_ocr['total_marcadores']}): {marc_txt} · "
-                    f"Local GF/GC {d_ocr['gf_local']:.2f}/{d_ocr['gc_local']:.2f} ({d_ocr['pct_over_local']:.0f}% +2.5) · "
-                    f"Visitante GF/GC {d_ocr['gf_vis']:.2f}/{d_ocr['gc_vis']:.2f} ({d_ocr['pct_over_vis']:.0f}% +2.5)"
+                    f"Local GF/GC {st_d['gf_l']:.2f}/{st_d['gc_l']:.2f} ({st_d['pct_o_l']:.0f}% +2.5) · "
+                    f"Visitante GF/GC {st_d['gf_v']:.2f}/{st_d['gc_v']:.2f} ({st_d['pct_o_v']:.0f}% +2.5)"
                 )
-                if d_ocr.get("raw_franja"):
-                    st.text_area(
-                        f"OCR Franja P{item['n']} (raw)",
-                        value=d_ocr["raw_franja"],
-                        height=85,
-                        key=f"raw_franja_p{item['n']}_{nonce}",
-                    )
-                if d_ocr.get("raw_ocr"):
-                    st.text_area(
-                        f"OCR Completo P{item['n']} (raw)",
-                        value=d_ocr["raw_ocr"],
-                        height=115,
-                        key=f"raw_full_p{item['n']}_{nonce}",
-                    )
                 if ev.get("desglose"):
                     st.dataframe(ev["desglose"], width="stretch", hide_index=True)
 
 with tab_simple:
-    cap_col1, cap_col2 = st.columns(2)
-    with cap_col1:
-        archivo_local = st.file_uploader(
-            "Captura 1 (Partido / Local)",
-            type=["png", "jpg", "jpeg", "webp"],
-            key=f"uploader_local_{nonce}",
-        )
-    with cap_col2:
-        archivo_visitante = st.file_uploader(
-            "Captura 2 (Visitante)",
-            type=["png", "jpg", "jpeg", "webp"],
-            key=f"uploader_visitante_{nonce}",
-        )
-
-    prev_1, prev_2 = st.columns(2)
-    with prev_1:
-        if archivo_local is not None:
-            st.image(archivo_local, caption="Captura 1", width=380)
-    with prev_2:
-        if archivo_visitante is not None:
-            st.image(archivo_visitante, caption="Captura 2", width=380)
-
-    texto_ocr_1 = ""
-    texto_ocr_2 = ""
-    texto_franja_1 = ""
-    texto_franja_2 = ""
-    ocr_res_1: dict = {
-        "marcadores": [],
-        "total": 0,
-        "pct_over": None,
-        "pct_under": None,
-        "gf_prom": None,
-        "gc_prom": None,
-        "raw_ocr": "",
-        "raw_franja": "",
-    }
-    ocr_res_2: dict = {
-        "marcadores": [],
-        "total": 0,
-        "pct_over": None,
-        "pct_under": None,
-        "gf_prom": None,
-        "gc_prom": None,
-        "raw_ocr": "",
-        "raw_franja": "",
-    }
-    local_sugerido = ""
-    visitante_sugerido = ""
-    archivo_principal = archivo_local or archivo_visitante
-
-    if archivo_local is not None or archivo_visitante is not None:
-        if archivo_local is not None:
-            texto_ocr_1 = ejecutar_ocr_bytes(archivo_local.getvalue(), psm=psm)
-            texto_franja_1 = ejecutar_ocr_franja_marcadores(archivo_local.getvalue())
-            ocr_res_1 = extraer_resultados_captura(texto_ocr_1, texto_franja_1)
-        if archivo_visitante is not None:
-            texto_ocr_2 = ejecutar_ocr_bytes(archivo_visitante.getvalue(), psm=psm)
-            texto_franja_2 = ejecutar_ocr_franja_marcadores(archivo_visitante.getvalue())
-            ocr_res_2 = extraer_resultados_captura(texto_ocr_2, texto_franja_2)
-
-        firma_ocr = f"{nonce}_{texto_ocr_1}_{texto_ocr_2}_{texto_franja_1}_{texto_franja_2}"
-        if st.session_state.get("ultimo_ocr_pct_sync") != firma_ocr:
-            if ocr_res_1.get("total", 0) >= 3:
-                if ocr_res_1.get("pct_over") is not None:
-                    st.session_state[f"pct_over_local_10_{nonce}"] = float(ocr_res_1["pct_over"])
-                    st.session_state[f"pct_under_local_10_{nonce}"] = float(ocr_res_1["pct_under"])
-                if ocr_res_1.get("gf_prom") is not None:
-                    st.session_state[f"gf_local_10_{nonce}"] = float(ocr_res_1["gf_prom"])
-                if ocr_res_1.get("gc_prom") is not None:
-                    st.session_state[f"gc_local_10_{nonce}"] = float(ocr_res_1["gc_prom"])
-            if ocr_res_2.get("total", 0) >= 3:
-                if ocr_res_2.get("pct_over") is not None:
-                    st.session_state[f"pct_over_vis_10_{nonce}"] = float(ocr_res_2["pct_over"])
-                    st.session_state[f"pct_under_vis_10_{nonce}"] = float(ocr_res_2["pct_under"])
-                if ocr_res_2.get("gf_prom") is not None:
-                    st.session_state[f"gf_vis_10_{nonce}"] = float(ocr_res_2["gf_prom"])
-                if ocr_res_2.get("gc_prom") is not None:
-                    st.session_state[f"gc_vis_10_{nonce}"] = float(ocr_res_2["gc_prom"])
-            st.session_state["ultimo_ocr_pct_sync"] = firma_ocr
-
-        texto_ocr_combinado = "\n".join(t for t in (texto_ocr_1, texto_ocr_2) if t.strip())
-        local_sugerido, visitante_sugerido = sugerir_equipos_candidatos(texto_ocr_combinado)
-
-    api_key_activa = obtener_api_key(api_key_input)
-
     eq_c1, eq_c2, eq_c3, eq_c4 = st.columns([2.2, 1.3, 2.2, 1.3])
     with eq_c1:
-        equipo_local = st.text_input("Local", value=local_sugerido, key=f"equipo_local_input_{nonce}")
+        equipo_local = st.text_input("Local", key=f"equipo_local_input_{nonce}")
     with eq_c2:
         pais_local = st.text_input("País L", placeholder="Auto", key=f"pais_local_txt_{nonce}")
     with eq_c3:
-        equipo_visitante = st.text_input(
-            "Visitante", value=visitante_sugerido, key=f"equipo_visitante_input_{nonce}"
-        )
+        equipo_visitante = st.text_input("Visitante", key=f"equipo_visitante_input_{nonce}")
     with eq_c4:
         pais_visitante = st.text_input("País V", placeholder="Auto", key=f"pais_visitante_txt_{nonce}")
 
@@ -2380,31 +1465,42 @@ with tab_simple:
         st.write("")
         st.button("🔄 API", use_container_width=True, on_click=_on_click_api)
 
-    if (
-        archivo_principal is not None
-        and auto_fetch
-        and api_key_activa
-        and equipo_local.strip()
-        and equipo_visitante.strip()
-    ):
-        id_1 = getattr(archivo_local, "file_id", "") if archivo_local else ""
-        id_2 = getattr(archivo_visitante, "file_id", "") if archivo_visitante else ""
-        par_id = f"{id_1}_{id_2}_{equipo_local.strip()}_{equipo_visitante.strip()}"
-        if st.session_state.get("ultimo_auto_fetch") != par_id:
-            encolar_estadisticas_desde_api(
-                equipo_local, equipo_visitante, api_key_activa, pais_local, pais_visitante, nonce
-            )
-            st.session_state["ultimo_auto_fetch"] = par_id
-            if st.session_state.get("pendiente_api_updates"):
-                aplicar_updates_pendientes()
-                st.rerun()
-
     if st.session_state["api_info_msg"]:
         st.caption(f"✅ {st.session_state['api_info_msg']}")
     if st.session_state["api_warn_msg"]:
         st.warning(st.session_state["api_warn_msg"])
 
-    with st.expander("Promedios GF/GC, % +2.5/-2.5 y H2H", expanded=False):
+    with st.expander("Entrada rápida de marcadores (GF - GC del equipo) o GF/GC manual", expanded=True):
+        m_col1, m_col2 = st.columns(2)
+        with m_col1:
+            marc_loc_txt = st.text_input(
+                "Últimos marcadores Local (GF-GC)",
+                placeholder="Ej: 2-0, 1-1, 3-1, 0-2, 1-0, 2-1, 0-0, 1-2, 2-0, 1-1",
+                key=f"marcadores_local_txt_{nonce}",
+            )
+        with m_col2:
+            marc_vis_txt = st.text_input(
+                "Últimos marcadores Visitante (GF-GC)",
+                placeholder="Ej: 1-2, 0-1, 2-2, 1-0, 0-3, 1-1, 2-0, 0-1, 1-3, 1-0",
+                key=f"marcadores_vis_txt_{nonce}",
+            )
+
+        res_ml = parsear_lista_marcadores(marc_loc_txt, limite=10)
+        res_mv = parsear_lista_marcadores(marc_vis_txt, limite=10)
+
+        if st.button("Aplicar marcadores escritos a GF/GC y % +2.5"):
+            if res_ml:
+                st.session_state[f"gf_local_10_{nonce}"] = float(res_ml["gf"])
+                st.session_state[f"gc_local_10_{nonce}"] = float(res_ml["gc"])
+                st.session_state[f"pct_over_local_10_{nonce}"] = float(res_ml["pct_over"])
+                st.session_state[f"pct_under_local_10_{nonce}"] = float(res_ml["pct_under"])
+            if res_mv:
+                st.session_state[f"gf_vis_10_{nonce}"] = float(res_mv["gf"])
+                st.session_state[f"gc_vis_10_{nonce}"] = float(res_mv["gc"])
+                st.session_state[f"pct_over_vis_10_{nonce}"] = float(res_mv["pct_over"])
+                st.session_state[f"pct_under_vis_10_{nonce}"] = float(res_mv["pct_under"])
+            st.rerun()
+
         m1, m2 = st.columns(2)
         with m1:
             gf_local_10 = st.number_input(
@@ -2504,6 +1600,4 @@ with tab_simple:
         xg_v,
         top_3,
         pct_eq,
-        ocr_res_1,
-        ocr_res_2,
     )
