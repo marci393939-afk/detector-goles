@@ -7,18 +7,6 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-try:
-    import pytesseract
-    from PIL import Image, ImageOps
-
-    OCR_AVAILABLE = True
-except ImportError:
-    pytesseract = None
-    Image = None
-    ImageOps = None
-    OCR_AVAILABLE = False
-
-
 st.set_page_config(page_title="Detector +2.5 / -2.5", page_icon="⚽", layout="wide")
 
 DEFAULT_MIN_EDGE = 4.0
@@ -37,102 +25,11 @@ class MatchInput:
     odd_under_25: float
     home_scores: List[Tuple[int, int]]
     away_scores: List[Tuple[int, int]]
-    raw_ocr_home: str = ""
-    raw_ocr_away: str = ""
-    filtered_lines_home: List[str] = None
-    filtered_lines_away: List[str] = None
-
-    def __post_init__(self):
-        if self.filtered_lines_home is None:
-            self.filtered_lines_home = []
-        if self.filtered_lines_away is None:
-            self.filtered_lines_away = []
-
-
-def tesseract_installed() -> bool:
-    if not OCR_AVAILABLE or pytesseract is None:
-        return False
-    try:
-        _ = pytesseract.get_tesseract_version()
-        return True
-    except Exception:
-        return False
-
-
-def normalize_name(name: str) -> str:
-    clean = re.sub(r"[^a-zA-Z0-9áéíóúüñÁÉÍÓÚÜÑ\s]", " ", (name or "").lower())
-    return re.sub(r"\s+", " ", clean).strip()
-
-
-def is_reserve_or_unwanted_line(line: str, target_team: str = "") -> bool:
-    low = normalize_name(line)
-    if not low:
-        return False
-
-    reserve_patterns = [
-        r"\bu\s*1[5-9]\b",
-        r"\bu\s*2[0-3]\b",
-        r"\bsub\s*1[5-9]\b",
-        r"\bsub\s*2[0-3]\b",
-        r"\breserves?\b",
-        r"\bfem\.?\b",
-        r"\bwomen\b",
-    ]
-    for pat in reserve_patterns:
-        if re.search(pat, low):
-            return True
-
-    target_norm = normalize_name(target_team)
-    tokens = [
-        t
-        for t in target_norm.split()
-        if len(t) > 2 and t not in {"fc", "cf", "sc", "cd", "ud", "sd", "ac", "ssu"}
-    ]
-    if tokens:
-        team_stem = r"\b" + r"\s+".join(re.escape(t) for t in tokens[:2]) + r"\b"
-        if re.search(team_stem + r"\s+(2|ii|b)\b", low):
-            return True
-    else:
-        if re.search(r"\b[a-záéíóúñ]{3,}\s+(2|ii|b)\b", low):
-            return True
-
-    return False
-
-
-def clean_ocr_text_for_team(raw_text: str, target_team: str = "") -> Tuple[str, List[str]]:
-    if not raw_text:
-        return "", []
-    kept_lines: List[str] = []
-    removed_lines: List[str] = []
-
-    for line in raw_text.splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        if is_reserve_or_unwanted_line(s, target_team=target_team):
-            removed_lines.append(s)
-        else:
-            kept_lines.append(s)
-
-    return "\n".join(kept_lines), removed_lines
 
 
 def parse_scores_text(text: str) -> List[Tuple[int, int]]:
     matches = re.findall(r"\b(\d{1,2})\s*[-–:]\s*(\d{1,2})\b", text or "")
     return [(int(h), int(a)) for h, a in matches]
-
-
-def extract_ocr_data(uploaded_file, target_team: str = "") -> Tuple[str, List[Tuple[int, int]], List[str]]:
-    if not uploaded_file or not tesseract_installed() or Image is None:
-        return "", [], []
-    img = Image.open(uploaded_file)
-    gray = ImageOps.grayscale(img)
-    w, h = gray.size
-    enlarged = gray.resize((max(1, w * 2), max(1, h * 2)))
-    raw_text = pytesseract.image_to_string(enlarged, lang="spa+eng").strip()
-    filtered_text, removed_lines = clean_ocr_text_for_team(raw_text, target_team=target_team)
-    scores = parse_scores_text(filtered_text)
-    return raw_text, scores, removed_lines
 
 
 def poisson_pmf(k: int, lam: float) -> float:
@@ -170,6 +67,112 @@ def estimate_xg(
     xg_away = float(np.clip(0.65 * raw_away_xg + 0.35 * (total_xg * (1.0 - market_share_h)), 0.25, 3.50))
 
     return xg_home, xg_away, home_gf, home_ga, away_gf, away_ga, home_over_rate, away_over_rate
+
+
+def min_odd_for_target_edge(
+    prob_model_pct: float,
+    other_odd: float,
+    min_edge_pct: float,
+) -> float:
+    """
+    Calcula la cuota mínima aproximada necesaria en el mercado objetivo para alcanzar
+    `min_edge_pct` asumiendo que la cuota opuesta se mantiene en `other_odd`.
+    """
+    target_fair_prob = (prob_model_pct - min_edge_pct) / 100.0
+    if target_fair_prob <= 0.01 or target_fair_prob >= 0.99:
+        return 99.0
+    imp_other = 1.0 / max(1.01, other_odd)
+    required_imp_target = (target_fair_prob * imp_other) / (1.0 - target_fair_prob)
+    if required_imp_target <= 0.005:
+        return 99.0
+    return round(1.0 / required_imp_target, 2)
+
+
+def build_no_bet_guidance(
+    xg_total: float,
+    xg_threshold: float,
+    min_edge: float,
+    min_prob: float,
+    prob_over_pct: float,
+    prob_under_pct: float,
+    edge_over: float,
+    edge_under: float,
+    odd_over: float,
+    odd_under: float,
+) -> Tuple[str, str]:
+    """
+    Devuelve:
+      1) Resumen corto para la tabla de resumen.
+      2) Aclaración detallada sobre a qué cuota entrar y si esperar al inicio/directo o no.
+    """
+    fav_is_over = prob_over_pct >= prob_under_pct
+    market_label = "+2.5 goles" if fav_is_over else "-2.5 goles"
+    prob_fav = prob_over_pct if fav_is_over else prob_under_pct
+    edge_fav = edge_over if fav_is_over else edge_under
+    current_odd = odd_over if fav_is_over else odd_under
+    other_odd = odd_under if fav_is_over else odd_over
+
+    xg_side_ok = (xg_total >= xg_threshold) if fav_is_over else (xg_total < xg_threshold)
+    prob_ok = prob_fav >= min_prob
+    req_odd = min_odd_for_target_edge(prob_fav, other_odd, min_edge)
+
+    if not xg_side_ok and not prob_ok:
+        short_txt = "NO APOSTAR (descartar)"
+        detail_txt = (
+            f"**No apostar ni esperar en directo para {market_label}:** el **xG total ({xg_total:.2f})** "
+            f"no encaja con el lado de {market_label} (límite `{xg_threshold:.2f}`) y la probabilidad del modelo "
+            f"(**{prob_fav:.1f}%**) está por debajo del mínimo (**{min_prob:.1f}%**). Esperar a que empiece no corrige "
+            f"un partido que no cumple los filtros base del modelo."
+        )
+        return short_txt, detail_txt
+
+    if not xg_side_ok:
+        short_txt = f"NO APOSTAR ({market_label} fuera de xG)"
+        detail_txt = (
+            f"**No entres prepartido en {market_label}:** aunque la probabilidad es **{prob_fav:.1f}%**, el **xG total "
+            f"({xg_total:.2f})** queda fuera del rango de {market_label} frente al límite de `{xg_threshold:.2f}`. "
+            f"Solo tendría sentido replantearlo en directo si el ritmo del partido y la cuota cambian a favor, "
+            f"pero por sistema prepartido es **NO APOSTAR**."
+        )
+        return short_txt, detail_txt
+
+    if not prob_ok:
+        short_txt = f"NO APOSTAR (prob. < {min_prob:.1f}%)"
+        detail_txt = (
+            f"**No apostar:** {market_label} tiene una probabilidad del modelo de **{prob_fav:.1f}%**, por debajo "
+            f"del mínimo exigido (**{min_prob:.1f}%**). No fuerces entrada esperando cuota: busca otro partido con "
+            f"mayor probabilidad clara en el modelo."
+        )
+        return short_txt, detail_txt
+
+    # Aquí xG y probabilidad sí cumplen; el freno es la ventaja real (cuota actual baja)
+    if req_odd < 99.0:
+        short_txt = f"Esperar {market_label} >= {req_odd:.2f}"
+        if fav_is_over:
+            detail_txt = (
+                f"**NO APOSTAR a {current_odd:.2f}** (ventaja actual **{edge_fav:+.1f}%** < `{min_edge:.1f}%`). "
+                f"**A qué cuota entrar:** busca **+2.5 goles a partir de {req_odd:.2f}** (o superior). "
+                f"**¿Esperar a que empiece?** **Sí, si ves valor en directo:** si el partido empieza y pasan unos minutos "
+                f"sin goles (0-0), la cuota del **+2.5 goles** suele subir y puede alcanzar **{req_odd:.2f}+**; si marcan "
+                f"rápido y la cuota baja, **se descarta**."
+            )
+        else:
+            detail_txt = (
+                f"**NO APOSTAR a {current_odd:.2f}** (ventaja actual **{edge_fav:+.1f}%** < `{min_edge:.1f}%`). "
+                f"**A qué cuota entrar:** busca **-2.5 goles a partir de {req_odd:.2f}** (o superior). "
+                f"**¿Esperar a que empiece?** **Solo si el partido arranca con ritmo alto/ocasiones o gol temprano** "
+                f"que haga subir la cuota del **-2.5 goles** hasta **{req_odd:.2f}+**; si se juega cerrado y la cuota baja, "
+                f"**no se entra**."
+            )
+    else:
+        short_txt = "NO APOSTAR (cuota inalcanzable)"
+        detail_txt = (
+            f"**NO APOSTAR a {current_odd:.2f}** (ventaja **{edge_fav:+.1f}%** < `{min_edge:.1f}%`). "
+            f"Con la cuota actual y la probabilidad del modelo (**{prob_fav:.1f}%**), alcanzar `{min_edge:.1f}%` "
+            f"de ventaja real exige una cuota muy alta; mejor pasar de este partido."
+        )
+
+    return short_txt, detail_txt
 
 
 def evaluate_match(
@@ -230,14 +233,36 @@ def evaluate_match(
         decision = f"APOSTAR +2.5 goles @ {m.odd_over_25:.2f}"
         forecast = "+2.5 goles (mín. 3 goles)"
         short_decision = f"✅ +2.5 goles @ {m.odd_over_25:.2f}"
+        guidance_detail = (
+            f"**Entrada válida ahora mismo en +2.5 goles @ {m.odd_over_25:.2f}** "
+            f"(ventaja real **{edge_over:+.1f}%** >= `{min_edge:.1f}%`, xG **{xg_total:.2f}** >= `{xg_threshold:.2f}`, "
+            f"prob. **{prob_over_pct:.1f}%** >= `{min_prob:.1f}%`). No necesitas esperar a que empiece "
+            f"si ya te gusta la cuota; solo esperarías si quieres cazar una subida puntual en el arranque."
+        )
     elif under_ok:
         decision = f"APOSTAR -2.5 goles @ {m.odd_under_25:.2f}"
         forecast = "-2.5 goles (máx. 2 goles)"
         short_decision = f"✅ -2.5 goles @ {m.odd_under_25:.2f}"
+        guidance_detail = (
+            f"**Entrada válida ahora mismo en -2.5 goles @ {m.odd_under_25:.2f}** "
+            f"(ventaja real **{edge_under:+.1f}%** >= `{min_edge:.1f}%`, xG **{xg_total:.2f}** < `{xg_threshold:.2f}`, "
+            f"prob. **{prob_under_pct:.1f}%** >= `{min_prob:.1f}%`). Cumple los filtros prepartido con tu cuota actual."
+        )
     else:
-        decision = "SIN ENTRADA / FILTRO"
+        decision = "NO APOSTAR / FILTRO"
         forecast = "+2.5 goles" if prob_over_pct >= prob_under_pct else "-2.5 goles"
-        short_decision = "⏸️ Sin entrada"
+        short_decision, guidance_detail = build_no_bet_guidance(
+            xg_total=xg_total,
+            xg_threshold=xg_threshold,
+            min_edge=min_edge,
+            min_prob=min_prob,
+            prob_over_pct=prob_over_pct,
+            prob_under_pct=prob_under_pct,
+            edge_over=edge_over,
+            edge_under=edge_under,
+            odd_over=m.odd_over_25,
+            odd_under=m.odd_under_25,
+        )
 
     def build_filter_reason(edge_val: float, prob_val: float, xg_ok: bool, is_ok: bool, is_over: bool) -> str:
         if is_ok:
@@ -263,8 +288,9 @@ def evaluate_match(
         "pronostico": forecast,
         "decision_corta": short_decision,
         "decision": decision,
+        "guidance_detail": guidance_detail,
         "prob_over_25": prob_over_pct,
-        "prob_under_25": prob_under_pct,
+        "prob_under_25": prob_under_25 * 100.0,
         "prob_draw": prob_draw * 100.0,
         "fair_over": fair_over * 100.0,
         "fair_under": fair_under * 100.0,
@@ -288,14 +314,22 @@ def evaluate_match(
         "a_ga": a_ga,
         "h_ov": h_ov,
         "a_ov": a_ov,
-        "raw_ocr_home": m.raw_ocr_home,
-        "raw_ocr_away": m.raw_ocr_away,
-        "filtered_lines_home": m.filtered_lines_home,
-        "filtered_lines_away": m.filtered_lines_away,
         "odd_over_25": m.odd_over_25,
         "odd_under_25": m.odd_under_25,
         "odd_draw": m.odd_draw,
     }
+
+
+st.title("⚽ Detector +2.5 / -2.5 (Manual)")
+
+if "results" not in st.session_state:
+    st.session_state["results"] = []
+if "last_inputs" not in st.session_state:
+    st.session_state["last_inputs"] = []
+
+st.session_state.setdefault("flt_min_edge", DEFAULT_MIN_EDGE)
+st.session_state.setdefault("flt_xg_threshold", DEFAULT_XG_THRESHOLD)
+st.session_state.setdefault("flt_min_prob", DEFAULT_MIN_PROB)
 
 
 def recalculate_stored_inputs() -> None:
@@ -317,23 +351,6 @@ def reset_and_recalculate() -> None:
     st.session_state["flt_min_prob"] = DEFAULT_MIN_PROB
     recalculate_stored_inputs()
 
-
-st.title("⚽ Detector +2.5 / -2.5")
-
-if not tesseract_installed():
-    st.warning(
-        "⚠️ Aviso OCR: Tesseract no está instalado o no es accesible en este entorno. "
-        "Puedes seguir usando la aplicación escribiendo los marcadores y cuotas manualmente."
-    )
-
-if "results" not in st.session_state:
-    st.session_state["results"] = []
-if "last_inputs" not in st.session_state:
-    st.session_state["last_inputs"] = []
-
-st.session_state.setdefault("flt_min_edge", DEFAULT_MIN_EDGE)
-st.session_state.setdefault("flt_xg_threshold", DEFAULT_XG_THRESHOLD)
-st.session_state.setdefault("flt_min_prob", DEFAULT_MIN_PROB)
 
 num_matches = st.number_input("Número de partidos a analizar", min_value=1, max_value=10, value=1, step=1)
 
@@ -370,45 +387,27 @@ inputs: List[MatchInput] = []
 for idx in range(int(num_matches)):
     with st.expander(f"Partido {idx + 1}", expanded=(idx == 0)):
         c1, c2 = st.columns(2)
-        home_team = c1.text_input("Equipo local", value="SSU Politehnica Timișoara", key=f"h_team_{idx}")
-        away_team = c2.text_input("Equipo visitante", value="Corvinul Hunedoara", key=f"a_team_{idx}")
+        home_team = c1.text_input("Equipo local", value="CE Santanyí", key=f"h_team_{idx}")
+        away_team = c2.text_input("Equipo visitante", value="CE Andratx", key=f"a_team_{idx}")
 
         q1, q2, q3, q4, q5 = st.columns(5)
-        odd_home = q1.number_input("Cuota 1", min_value=1.01, value=6.75, step=0.05, key=f"o1_{idx}")
-        odd_draw = q2.number_input("Cuota X", min_value=1.01, value=4.50, step=0.05, key=f"ox_{idx}")
-        odd_away = q3.number_input("Cuota 2", min_value=1.01, value=1.37, step=0.05, key=f"o2_{idx}")
-        odd_over = q4.number_input("Cuota +2.5", min_value=1.01, value=1.80, step=0.02, key=f"ov_{idx}")
+        odd_home = q1.number_input("Cuota 1", min_value=1.01, value=2.05, step=0.05, key=f"o1_{idx}")
+        odd_draw = q2.number_input("Cuota X", min_value=1.01, value=3.30, step=0.05, key=f"ox_{idx}")
+        odd_away = q3.number_input("Cuota 2", min_value=1.01, value=3.00, step=0.05, key=f"o2_{idx}")
+        odd_over = q4.number_input("Cuota +2.5", min_value=1.01, value=1.70, step=0.02, key=f"ov_{idx}")
         odd_under = q5.number_input("Cuota -2.5", min_value=1.01, value=1.92, step=0.02, key=f"un_{idx}")
 
-        up1, up2 = st.columns(2)
-        img_h = up1.file_uploader(
-            f"Captura últimos partidos local (P{idx+1})", type=["png", "jpg", "jpeg"], key=f"img_h_{idx}"
-        )
-        img_a = up2.file_uploader(
-            f"Captura últimos partidos visitante (P{idx+1})", type=["png", "jpg", "jpeg"], key=f"img_a_{idx}"
-        )
-
-        raw_h, ocr_h, filt_h = extract_ocr_data(img_h, target_team=home_team)
-        raw_a, ocr_a, filt_a = extract_ocr_data(img_a, target_team=away_team)
-
-        if len(ocr_h) < 10 or len(ocr_a) < 10:
-            st.warning(
-                f"⚠️ Partido {idx + 1} incompleto: se detectaron {len(ocr_h)} partidos del local y "
-                f"{len(ocr_a)} del visitante (se recomiendan 10 por equipo). Revisa los campos de marcadores."
-            )
-
-        if filt_h or filt_a:
-            st.info(
-                f"🧹 Filtro anti-filiales activo en Partido {idx + 1}: se descartaron líneas sospechosas "
-                f"(Local: {len(filt_h)} | Visitante: {len(filt_a)})."
-            )
-
-        default_h_str = ", ".join(f"{a}-{b}" for a, b in ocr_h) if ocr_h else "2-0, 0-1, 4-1, 0-0, 2-2, 1-1, 1-0, 0-1, 1-1, 3-4"
-        default_a_str = ", ".join(f"{a}-{b}" for a, b in ocr_a) if ocr_a else "2-1, 0-4, 0-1, 2-0, 0-0, 0-3, 0-2, 0-3, 2-2, 0-2"
-
         m1, m2 = st.columns(2)
-        txt_h = m1.text_input("Marcadores local (últimos 10)", value=default_h_str, key=f"m_h_{idx}")
-        txt_a = m2.text_input("Marcadores visitante (últimos 10)", value=default_a_str, key=f"m_a_{idx}")
+        txt_h = m1.text_input(
+            "Marcadores local (hasta 10, ej. 2-0, 1-1...)",
+            value="2-0, 1-0, 3-1, 1-1, 2-1, 1-2",
+            key=f"m_h_{idx}",
+        )
+        txt_a = m2.text_input(
+            "Marcadores visitante (hasta 10, ej. 1-2, 0-3...)",
+            value="2-5, 4-2, 2-3, 1-1, 1-0, 0-1",
+            key=f"m_a_{idx}",
+        )
 
         parsed_h = parse_scores_text(txt_h)[:10]
         parsed_a = parse_scores_text(txt_a)[:10]
@@ -424,10 +423,6 @@ for idx in range(int(num_matches)):
                 odd_under_25=odd_under,
                 home_scores=parsed_h,
                 away_scores=parsed_a,
-                raw_ocr_home=raw_h,
-                raw_ocr_away=raw_a,
-                filtered_lines_home=filt_h,
-                filtered_lines_away=filt_a,
             )
         )
 
@@ -461,7 +456,7 @@ if results:
                 "Cuotas 1X2": r["cuotas_1x2"],
                 "xG total": f"{r['xg_total']:.2f}",
                 "Pronóstico": r["pronostico"],
-                "Decisión": r["decision_corta"],
+                "Decisión / Cuota": r["decision_corta"],
                 "Top 3 Exactos": top3_str,
             }
         )
@@ -469,12 +464,6 @@ if results:
 
     for i, r in enumerate(results, start=1):
         with st.expander(f"Partido {i}: {r['partido']} — {r['decision']} (xG {r['xg_total']:.2f})", expanded=(i == 1)):
-            if r["home_count"] < 10 or r["away_count"] < 10:
-                st.warning(
-                    f"⚠️ Partidos incompletos en el cálculo: Local tiene {r['home_count']}/10 y "
-                    f"Visitante tiene {r['away_count']}/10 marcadores."
-                )
-
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("xG total", f"{r['xg_total']:.2f} ({r['xg_home']:.2f}-{r['xg_away']:.2f})")
             k2.metric("+2.5 goles", f"{r['prob_over_25']:.1f}%")
@@ -500,24 +489,12 @@ if results:
                     st.write(f"**Cuota justa:** `{fair_odd:.2f}`")
                     st.write(f"**Tendencia:** `{trend}` · `{ou_tag}`")
 
-            all_20 = r["home_scores"] + r["away_scores"]
-            scores_str = ", ".join(f"{a}-{b}" for a, b in all_20)
+            scores_str = ", ".join(f"{a}-{b}" for a, b in (r["home_scores"] + r["away_scores"]))
             st.caption(
-                f"Marcadores OCR ({len(all_20)}): {scores_str} · "
+                f"Marcadores ({r['home_count']} local + {r['away_count']} visitante): {scores_str} · "
                 f"Local GF/GC {r['h_gf']:.2f}/{r['h_ga']:.2f} ({r['h_ov']:.0f}% +2.5) · "
                 f"Visitante GF/GC {r['a_gf']:.2f}/{r['a_ga']:.2f} ({r['a_ov']:.0f}% +2.5)"
             )
-
-            if r["filtered_lines_home"] or r["filtered_lines_away"]:
-                st.caption(
-                    f"Líneas filtradas — Local: {r['filtered_lines_home']} | "
-                    f"Visitante: {r['filtered_lines_away']}"
-                )
-
-            if r["raw_ocr_home"]:
-                st.text_area("OCR Completo Local (raw)", value=r["raw_ocr_home"], height=90, key=f"raw_h_{i}")
-            if r["raw_ocr_away"]:
-                st.text_area("OCR Completo Visitante (raw)", value=r["raw_ocr_away"], height=90, key=f"raw_a_{i}")
 
             market_df = pd.DataFrame(
                 [
@@ -551,3 +528,8 @@ if results:
                 ]
             )
             st.dataframe(market_df, use_container_width=True, hide_index=True)
+
+            if r["decision"].startswith("NO APOSTAR"):
+                st.warning(f"📌 **Aclaración de cuota y espera:** {r['guidance_detail']}")
+            else:
+                st.success(f"📌 **Aclaración de entrada:** {r['guidance_detail']}")
