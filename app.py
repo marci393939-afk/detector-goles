@@ -13,6 +13,7 @@ DEFAULT_MIN_EDGE = 4.0
 DEFAULT_XG_THRESHOLD = 2.65
 DEFAULT_MIN_PROB = 51.0
 MAX_MATCHES = 10
+EMPTY_ODD = 1.01
 
 
 @dataclass
@@ -315,11 +316,11 @@ def init_match_inputs() -> None:
     for idx in range(MAX_MATCHES):
         st.session_state.setdefault(f"h_team_{idx}", "")
         st.session_state.setdefault(f"a_team_{idx}", "")
-        st.session_state.setdefault(f"o1_{idx}", 2.00)
-        st.session_state.setdefault(f"ox_{idx}", 3.30)
-        st.session_state.setdefault(f"o2_{idx}", 3.00)
-        st.session_state.setdefault(f"ov_{idx}", 1.85)
-        st.session_state.setdefault(f"un_{idx}", 1.95)
+        st.session_state.setdefault(f"o1_{idx}", EMPTY_ODD)
+        st.session_state.setdefault(f"ox_{idx}", EMPTY_ODD)
+        st.session_state.setdefault(f"o2_{idx}", EMPTY_ODD)
+        st.session_state.setdefault(f"ov_{idx}", EMPTY_ODD)
+        st.session_state.setdefault(f"un_{idx}", EMPTY_ODD)
         st.session_state.setdefault(f"m_h_{idx}", "")
         st.session_state.setdefault(f"m_a_{idx}", "")
 
@@ -328,11 +329,11 @@ def clear_all_entered_data() -> None:
     for idx in range(MAX_MATCHES):
         st.session_state[f"h_team_{idx}"] = ""
         st.session_state[f"a_team_{idx}"] = ""
-        st.session_state[f"o1_{idx}"] = 2.00
-        st.session_state[f"ox_{idx}"] = 3.30
-        st.session_state[f"o2_{idx}"] = 3.00
-        st.session_state[f"ov_{idx}"] = 1.85
-        st.session_state[f"un_{idx}"] = 1.95
+        st.session_state[f"o1_{idx}"] = EMPTY_ODD
+        st.session_state[f"ox_{idx}"] = EMPTY_ODD
+        st.session_state[f"o2_{idx}"] = EMPTY_ODD
+        st.session_state[f"ov_{idx}"] = EMPTY_ODD
+        st.session_state[f"un_{idx}"] = EMPTY_ODD
         st.session_state[f"m_h_{idx}"] = ""
         st.session_state[f"m_a_{idx}"] = ""
     st.session_state["results"] = []
@@ -413,11 +414,11 @@ for idx in range(int(num_matches)):
         away_team = c2.text_input("Equipo visitante", placeholder="Ej. CE Andratx", key=f"a_team_{idx}")
 
         q1, q2, q3, q4, q5 = st.columns(5)
-        odd_home = q1.number_input("Cuota 1", min_value=1.01, step=0.05, key=f"o1_{idx}")
-        odd_draw = q2.number_input("Cuota X", min_value=1.01, step=0.05, key=f"ox_{idx}")
-        odd_away = q3.number_input("Cuota 2", min_value=1.01, step=0.05, key=f"o2_{idx}")
-        odd_over = q4.number_input("Cuota +2.5", min_value=1.01, step=0.02, key=f"ov_{idx}")
-        odd_under = q5.number_input("Cuota -2.5", min_value=1.01, step=0.02, key=f"un_{idx}")
+        odd_home = q1.number_input("Cuota 1", min_value=EMPTY_ODD, step=0.05, key=f"o1_{idx}")
+        odd_draw = q2.number_input("Cuota X", min_value=EMPTY_ODD, step=0.05, key=f"ox_{idx}")
+        odd_away = q3.number_input("Cuota 2", min_value=EMPTY_ODD, step=0.05, key=f"o2_{idx}")
+        odd_over = q4.number_input("Cuota +2.5", min_value=EMPTY_ODD, step=0.02, key=f"ov_{idx}")
+        odd_under = q5.number_input("Cuota -2.5", min_value=EMPTY_ODD, step=0.02, key=f"un_{idx}")
 
         m1, m2 = st.columns(2)
         txt_h = m1.text_input(
