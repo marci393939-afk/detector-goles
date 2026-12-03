@@ -1,7 +1,7 @@
 import math
 import re
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -13,18 +13,17 @@ DEFAULT_MIN_EDGE = 4.0
 DEFAULT_XG_THRESHOLD = 2.65
 DEFAULT_MIN_PROB = 51.0
 MAX_MATCHES = 10
-EMPTY_ODD = 1.01
 
 
 @dataclass
 class MatchInput:
     home_team: str
     away_team: str
-    odd_home: float
-    odd_draw: float
-    odd_away: float
-    odd_over_25: float
-    odd_under_25: float
+    odd_home: Optional[float]
+    odd_draw: Optional[float]
+    odd_away: Optional[float]
+    odd_over_25: Optional[float]
+    odd_under_25: Optional[float]
     home_scores: List[Tuple[int, int]]
     away_scores: List[Tuple[int, int]]
 
@@ -174,8 +173,14 @@ def evaluate_match(
     min_prob: float = DEFAULT_MIN_PROB,
     max_goals: int = 7,
 ) -> dict:
+    odd_home = float(m.odd_home)
+    odd_draw = float(m.odd_draw)
+    odd_away = float(m.odd_away)
+    odd_over = float(m.odd_over_25)
+    odd_under = float(m.odd_under_25)
+
     xg_h, xg_a, h_gf, h_ga, a_gf, a_ga, h_ov, a_ov = estimate_xg(
-        m.home_scores, m.away_scores, m.odd_home, m.odd_away
+        m.home_scores, m.away_scores, odd_home, odd_away
     )
 
     p_h = [poisson_pmf(i, xg_h) for i in range(max_goals + 1)]
@@ -204,8 +209,8 @@ def evaluate_match(
     exact_scores.sort(key=lambda x: x[1], reverse=True)
     top3 = exact_scores[:3]
 
-    imp_over = 1.0 / max(1.01, m.odd_over_25)
-    imp_under = 1.0 / max(1.01, m.odd_under_25)
+    imp_over = 1.0 / max(1.01, odd_over)
+    imp_under = 1.0 / max(1.01, odd_under)
     fair_over = imp_over / (imp_over + imp_under)
     fair_under = imp_under / (imp_over + imp_under)
 
@@ -222,21 +227,21 @@ def evaluate_match(
     under_ok = under_xg_ok and edge_under >= min_edge and prob_under_pct >= min_prob
 
     if over_ok:
-        decision = f"APOSTAR +2.5 goles @ {m.odd_over_25:.2f}"
+        decision = f"APOSTAR +2.5 goles @ {odd_over:.2f}"
         forecast = "+2.5 goles (mín. 3 goles)"
-        short_decision = f"✅ +2.5 goles @ {m.odd_over_25:.2f}"
+        short_decision = f"✅ +2.5 goles @ {odd_over:.2f}"
         guidance_detail = (
-            f"**Entrada válida ahora mismo en +2.5 goles @ {m.odd_over_25:.2f}** "
+            f"**Entrada válida ahora mismo en +2.5 goles @ {odd_over:.2f}** "
             f"(ventaja real **{edge_over:+.1f}%** >= `{min_edge:.1f}%`, xG **{xg_total:.2f}** >= `{xg_threshold:.2f}`, "
             f"prob. **{prob_over_pct:.1f}%** >= `{min_prob:.1f}%`). No necesitas esperar a que empiece "
             f"si ya te gusta la cuota; solo esperarías si quieres cazar una subida puntual en el arranque."
         )
     elif under_ok:
-        decision = f"APOSTAR -2.5 goles @ {m.odd_under_25:.2f}"
+        decision = f"APOSTAR -2.5 goles @ {odd_under:.2f}"
         forecast = "-2.5 goles (máx. 2 goles)"
-        short_decision = f"✅ -2.5 goles @ {m.odd_under_25:.2f}"
+        short_decision = f"✅ -2.5 goles @ {odd_under:.2f}"
         guidance_detail = (
-            f"**Entrada válida ahora mismo en -2.5 goles @ {m.odd_under_25:.2f}** "
+            f"**Entrada válida ahora mismo en -2.5 goles @ {odd_under:.2f}** "
             f"(ventaja real **{edge_under:+.1f}%** >= `{min_edge:.1f}%`, xG **{xg_total:.2f}** < `{xg_threshold:.2f}`, "
             f"prob. **{prob_under_pct:.1f}%** >= `{min_prob:.1f}%`). Cumple los filtros prepartido con tu cuota actual."
         )
@@ -252,8 +257,8 @@ def evaluate_match(
             prob_under_pct=prob_under_pct,
             edge_over=edge_over,
             edge_under=edge_under,
-            odd_over=m.odd_over_25,
-            odd_under=m.odd_under_25,
+            odd_over=odd_over,
+            odd_under=odd_under,
         )
 
     def build_filter_reason(edge_val: float, prob_val: float, xg_ok: bool, is_ok: bool, is_over: bool) -> str:
@@ -273,7 +278,7 @@ def evaluate_match(
 
     return {
         "partido": f"{m.home_team} vs {m.away_team}",
-        "cuotas_1x2": f"{m.odd_home:.2f} / {m.odd_draw:.2f} / {m.odd_away:.2f}",
+        "cuotas_1x2": f"{odd_home:.2f} / {odd_draw:.2f} / {odd_away:.2f}",
         "xg_total": round(xg_total, 2),
         "xg_home": round(xg_h, 2),
         "xg_away": round(xg_a, 2),
@@ -282,7 +287,7 @@ def evaluate_match(
         "decision": decision,
         "guidance_detail": guidance_detail,
         "prob_over_25": prob_over_pct,
-        "prob_under_25": prob_under_25 * 100.0,
+        "prob_under_25": prob_under_pct * 100.0 if False else prob_under_25 * 100.0,
         "prob_draw": prob_draw * 100.0,
         "fair_over": fair_over * 100.0,
         "fair_under": fair_under * 100.0,
@@ -306,9 +311,9 @@ def evaluate_match(
         "a_ga": a_ga,
         "h_ov": h_ov,
         "a_ov": a_ov,
-        "odd_over_25": m.odd_over_25,
-        "odd_under_25": m.odd_under_25,
-        "odd_draw": m.odd_draw,
+        "odd_over_25": odd_over,
+        "odd_under_25": odd_under,
+        "odd_draw": odd_draw,
     }
 
 
@@ -316,11 +321,11 @@ def init_match_inputs() -> None:
     for idx in range(MAX_MATCHES):
         st.session_state.setdefault(f"h_team_{idx}", "")
         st.session_state.setdefault(f"a_team_{idx}", "")
-        st.session_state.setdefault(f"o1_{idx}", EMPTY_ODD)
-        st.session_state.setdefault(f"ox_{idx}", EMPTY_ODD)
-        st.session_state.setdefault(f"o2_{idx}", EMPTY_ODD)
-        st.session_state.setdefault(f"ov_{idx}", EMPTY_ODD)
-        st.session_state.setdefault(f"un_{idx}", EMPTY_ODD)
+        st.session_state.setdefault(f"o1_{idx}", None)
+        st.session_state.setdefault(f"ox_{idx}", None)
+        st.session_state.setdefault(f"o2_{idx}", None)
+        st.session_state.setdefault(f"ov_{idx}", None)
+        st.session_state.setdefault(f"un_{idx}", None)
         st.session_state.setdefault(f"m_h_{idx}", "")
         st.session_state.setdefault(f"m_a_{idx}", "")
 
@@ -329,11 +334,11 @@ def clear_all_entered_data() -> None:
     for idx in range(MAX_MATCHES):
         st.session_state[f"h_team_{idx}"] = ""
         st.session_state[f"a_team_{idx}"] = ""
-        st.session_state[f"o1_{idx}"] = EMPTY_ODD
-        st.session_state[f"ox_{idx}"] = EMPTY_ODD
-        st.session_state[f"o2_{idx}"] = EMPTY_ODD
-        st.session_state[f"ov_{idx}"] = EMPTY_ODD
-        st.session_state[f"un_{idx}"] = EMPTY_ODD
+        st.session_state[f"o1_{idx}"] = None
+        st.session_state[f"ox_{idx}"] = None
+        st.session_state[f"o2_{idx}"] = None
+        st.session_state[f"ov_{idx}"] = None
+        st.session_state[f"un_{idx}"] = None
         st.session_state[f"m_h_{idx}"] = ""
         st.session_state[f"m_a_{idx}"] = ""
     st.session_state["results"] = []
@@ -414,11 +419,11 @@ for idx in range(int(num_matches)):
         away_team = c2.text_input("Equipo visitante", placeholder="Ej. CE Andratx", key=f"a_team_{idx}")
 
         q1, q2, q3, q4, q5 = st.columns(5)
-        odd_home = q1.number_input("Cuota 1", min_value=EMPTY_ODD, step=0.05, key=f"o1_{idx}")
-        odd_draw = q2.number_input("Cuota X", min_value=EMPTY_ODD, step=0.05, key=f"ox_{idx}")
-        odd_away = q3.number_input("Cuota 2", min_value=EMPTY_ODD, step=0.05, key=f"o2_{idx}")
-        odd_over = q4.number_input("Cuota +2.5", min_value=EMPTY_ODD, step=0.02, key=f"ov_{idx}")
-        odd_under = q5.number_input("Cuota -2.5", min_value=EMPTY_ODD, step=0.02, key=f"un_{idx}")
+        odd_home = q1.number_input("Cuota 1", min_value=1.01, step=0.05, key=f"o1_{idx}")
+        odd_draw = q2.number_input("Cuota X", min_value=1.01, step=0.05, key=f"ox_{idx}")
+        odd_away = q3.number_input("Cuota 2", min_value=1.01, step=0.05, key=f"o2_{idx}")
+        odd_over = q4.number_input("Cuota +2.5", min_value=1.01, step=0.02, key=f"ov_{idx}")
+        odd_under = q5.number_input("Cuota -2.5", min_value=1.01, step=0.02, key=f"un_{idx}")
 
         m1, m2 = st.columns(2)
         txt_h = m1.text_input(
@@ -451,16 +456,26 @@ for idx in range(int(num_matches)):
 
 col_btn1, col_btn2, col_btn3 = st.columns([1.4, 1.2, 2.4])
 if col_btn1.button("Calcular todos los partidos", type="primary"):
-    st.session_state["last_inputs"] = inputs
-    st.session_state["results"] = [
-        evaluate_match(
-            m,
-            min_edge=min_edge,
-            xg_threshold=xg_threshold,
-            min_prob=min_prob,
-        )
-        for m in inputs
+    missing_odds = [
+        idx + 1
+        for idx, m in enumerate(inputs)
+        if None in (m.odd_home, m.odd_draw, m.odd_away, m.odd_over_25, m.odd_under_25)
     ]
+    if missing_odds:
+        st.error(
+            f"⚠️ Faltan cuotas por rellenar en el/los partido(s): {', '.join(map(str, missing_odds))}."
+        )
+    else:
+        st.session_state["last_inputs"] = inputs
+        st.session_state["results"] = [
+            evaluate_match(
+                m,
+                min_edge=min_edge,
+                xg_threshold=xg_threshold,
+                min_prob=min_prob,
+            )
+            for m in inputs
+        ]
 
 if col_btn2.button("Borrar datos introducidos", on_click=clear_all_entered_data):
     pass
