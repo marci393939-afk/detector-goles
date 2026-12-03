@@ -12,6 +12,7 @@ st.set_page_config(page_title="Detector +2.5 / -2.5", page_icon="⚽", layout="w
 DEFAULT_MIN_EDGE = 4.0
 DEFAULT_XG_THRESHOLD = 2.65
 DEFAULT_MIN_PROB = 51.0
+MAX_MATCHES = 10
 
 
 @dataclass
@@ -74,10 +75,6 @@ def min_odd_for_target_edge(
     other_odd: float,
     min_edge_pct: float,
 ) -> float:
-    """
-    Calcula la cuota mínima aproximada necesaria en el mercado objetivo para alcanzar
-    `min_edge_pct` asumiendo que la cuota opuesta se mantiene en `other_odd`.
-    """
     target_fair_prob = (prob_model_pct - min_edge_pct) / 100.0
     if target_fair_prob <= 0.01 or target_fair_prob >= 0.99:
         return 99.0
@@ -100,11 +97,6 @@ def build_no_bet_guidance(
     odd_over: float,
     odd_under: float,
 ) -> Tuple[str, str]:
-    """
-    Devuelve:
-      1) Resumen corto para la tabla de resumen.
-      2) Aclaración detallada sobre a qué cuota entrar y si esperar al inicio/directo o no.
-    """
     fav_is_over = prob_over_pct >= prob_under_pct
     market_label = "+2.5 goles" if fav_is_over else "-2.5 goles"
     prob_fav = prob_over_pct if fav_is_over else prob_under_pct
@@ -145,7 +137,6 @@ def build_no_bet_guidance(
         )
         return short_txt, detail_txt
 
-    # Aquí xG y probabilidad sí cumplen; el freno es la ventaja real (cuota actual baja)
     if req_odd < 99.0:
         short_txt = f"Esperar {market_label} >= {req_odd:.2f}"
         if fav_is_over:
@@ -320,6 +311,34 @@ def evaluate_match(
     }
 
 
+def init_match_inputs() -> None:
+    for idx in range(MAX_MATCHES):
+        st.session_state.setdefault(f"h_team_{idx}", "")
+        st.session_state.setdefault(f"a_team_{idx}", "")
+        st.session_state.setdefault(f"o1_{idx}", 2.00)
+        st.session_state.setdefault(f"ox_{idx}", 3.30)
+        st.session_state.setdefault(f"o2_{idx}", 3.00)
+        st.session_state.setdefault(f"ov_{idx}", 1.85)
+        st.session_state.setdefault(f"un_{idx}", 1.95)
+        st.session_state.setdefault(f"m_h_{idx}", "")
+        st.session_state.setdefault(f"m_a_{idx}", "")
+
+
+def clear_all_entered_data() -> None:
+    for idx in range(MAX_MATCHES):
+        st.session_state[f"h_team_{idx}"] = ""
+        st.session_state[f"a_team_{idx}"] = ""
+        st.session_state[f"o1_{idx}"] = 2.00
+        st.session_state[f"ox_{idx}"] = 3.30
+        st.session_state[f"o2_{idx}"] = 3.00
+        st.session_state[f"ov_{idx}"] = 1.85
+        st.session_state[f"un_{idx}"] = 1.95
+        st.session_state[f"m_h_{idx}"] = ""
+        st.session_state[f"m_a_{idx}"] = ""
+    st.session_state["results"] = []
+    st.session_state["last_inputs"] = []
+
+
 st.title("⚽ Detector +2.5 / -2.5 (Manual)")
 
 if "results" not in st.session_state:
@@ -330,6 +349,7 @@ if "last_inputs" not in st.session_state:
 st.session_state.setdefault("flt_min_edge", DEFAULT_MIN_EDGE)
 st.session_state.setdefault("flt_xg_threshold", DEFAULT_XG_THRESHOLD)
 st.session_state.setdefault("flt_min_prob", DEFAULT_MIN_PROB)
+init_match_inputs()
 
 
 def recalculate_stored_inputs() -> None:
@@ -352,7 +372,9 @@ def reset_and_recalculate() -> None:
     recalculate_stored_inputs()
 
 
-num_matches = st.number_input("Número de partidos a analizar", min_value=1, max_value=10, value=1, step=1)
+num_matches = st.number_input(
+    "Número de partidos a analizar", min_value=1, max_value=MAX_MATCHES, value=1, step=1
+)
 
 with st.expander("⚙️ Ajustes avanzados de filtros", expanded=False):
     f1, f2, f3 = st.columns(3)
@@ -387,25 +409,25 @@ inputs: List[MatchInput] = []
 for idx in range(int(num_matches)):
     with st.expander(f"Partido {idx + 1}", expanded=(idx == 0)):
         c1, c2 = st.columns(2)
-        home_team = c1.text_input("Equipo local", value="CE Santanyí", key=f"h_team_{idx}")
-        away_team = c2.text_input("Equipo visitante", value="CE Andratx", key=f"a_team_{idx}")
+        home_team = c1.text_input("Equipo local", placeholder="Ej. CE Santanyí", key=f"h_team_{idx}")
+        away_team = c2.text_input("Equipo visitante", placeholder="Ej. CE Andratx", key=f"a_team_{idx}")
 
         q1, q2, q3, q4, q5 = st.columns(5)
-        odd_home = q1.number_input("Cuota 1", min_value=1.01, value=2.05, step=0.05, key=f"o1_{idx}")
-        odd_draw = q2.number_input("Cuota X", min_value=1.01, value=3.30, step=0.05, key=f"ox_{idx}")
-        odd_away = q3.number_input("Cuota 2", min_value=1.01, value=3.00, step=0.05, key=f"o2_{idx}")
-        odd_over = q4.number_input("Cuota +2.5", min_value=1.01, value=1.70, step=0.02, key=f"ov_{idx}")
-        odd_under = q5.number_input("Cuota -2.5", min_value=1.01, value=1.92, step=0.02, key=f"un_{idx}")
+        odd_home = q1.number_input("Cuota 1", min_value=1.01, step=0.05, key=f"o1_{idx}")
+        odd_draw = q2.number_input("Cuota X", min_value=1.01, step=0.05, key=f"ox_{idx}")
+        odd_away = q3.number_input("Cuota 2", min_value=1.01, step=0.05, key=f"o2_{idx}")
+        odd_over = q4.number_input("Cuota +2.5", min_value=1.01, step=0.02, key=f"ov_{idx}")
+        odd_under = q5.number_input("Cuota -2.5", min_value=1.01, step=0.02, key=f"un_{idx}")
 
         m1, m2 = st.columns(2)
         txt_h = m1.text_input(
             "Marcadores local (hasta 10, ej. 2-0, 1-1...)",
-            value="2-0, 1-0, 3-1, 1-1, 2-1, 1-2",
+            placeholder="Ej. 2-0, 1-0, 3-1, 1-1, 2-1, 1-2",
             key=f"m_h_{idx}",
         )
         txt_a = m2.text_input(
             "Marcadores visitante (hasta 10, ej. 1-2, 0-3...)",
-            value="2-5, 4-2, 2-3, 1-1, 1-0, 0-1",
+            placeholder="Ej. 2-5, 4-2, 2-3, 1-1, 1-0, 0-1",
             key=f"m_a_{idx}",
         )
 
@@ -426,7 +448,7 @@ for idx in range(int(num_matches)):
             )
         )
 
-col_btn1, col_btn2 = st.columns([1, 4])
+col_btn1, col_btn2, col_btn3 = st.columns([1.4, 1.2, 2.4])
 if col_btn1.button("Calcular todos los partidos", type="primary"):
     st.session_state["last_inputs"] = inputs
     st.session_state["results"] = [
@@ -439,7 +461,10 @@ if col_btn1.button("Calcular todos los partidos", type="primary"):
         for m in inputs
     ]
 
-if col_btn2.button("Limpiar resultados"):
+if col_btn2.button("Borrar datos introducidos", on_click=clear_all_entered_data):
+    pass
+
+if col_btn3.button("Limpiar resultados"):
     st.session_state["results"] = []
     st.session_state["last_inputs"] = []
 
